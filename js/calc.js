@@ -1,0 +1,311 @@
+/* Smell Yeah! ERP — calculation engine. Every number on screen is derived here from stored data. */
+{
+const SY = window.SY, U = SY.U, S = SY.state;
+const C = SY.C = {};
+let ver = 0; SY.onChange(() => ver++);
+const memo = new Map();
+const cached = (key, f) => { const k = ver + '|' + key; if (memo.has(k)) return memo.get(k); if (memo.size > 400) memo.clear(); const v = f(); memo.set(k, v); return v; };
+
+/* ---------- sales facts (history summaries + live transactions) ---------- */
+// returns { 'YYYY-MM-DD': { itemId: {q, rev, cogs, gross, disc, ret, wo} } }
+C.salesByDay = (from, to) => cached('sbd' + from + to, () => {
+  const out = {};
+  const add = (d, id, q, rev, cogs, gross, disc, ret, wo) => {
+    const o = ((out[d] ||= {})[id] ||= {q: 0, rev: 0, cogs: 0, gross: 0, disc: 0, ret: 0, wo: 0});
+    o.q += q; o.rev += rev; o.cogs += cogs; o.gross += gross; o.disc += disc; o.ret += ret; o.wo += wo;
+  };
+  Object.values(S.history).forEach(m => Object.entries(m.days || {}).forEach(([d, items]) => {
+    if (d < from || d > to) return;
+    Object.entries(items).forEach(([id, [q, rev, cost, disc = 0]]) => add(d, id, q, rev, cost, rev + disc, disc, 0, 0));
+  }));
+  Object.values(S.sales).forEach(s => {
+    const d = (s.at || '').slice(0, 10); if (d < from || d > to) return;
+    (s.lines || []).forEach(l => {
+      const rev = +l.revenue || 0, q = +l.qty || 0;
+      add(d, l.itemId, q, rev, +l.cogs || 0, q > 0 ? q * l.price : 0, q > 0 ? (+l.discount || 0) : 0, q < 0 ? -rev : 0, +l.writeoff || 0);
+    });
+  });
+  return out;
+});
+
+C.dateList = (from, to) => { const a = []; let d = from; while (d <= to) { a.push(d); d = U.addDays(d, 1); } return a; };
+
+/* ---------- demand statistics (daily usage) ---------- */
+C.demandAll = (lookback) => cached('dem' + lookback, () => {
+  const set = SY.settings(); lookback = lookback || set.lookbackDays || 90;
+  const to = U.addDays(U.today(), -1), from = U.addDays(to, -(lookback - 1));
+  const sbd = C.salesByDay(from, to), days = C.dateList(from, to);
+  const series = {}; Object.keys(S.items).forEach(id => series[id] = days.map(() => 0));
+  days.forEach((d, i) => Object.entries(sbd[d] || {}).forEach(([id, v]) => {
+    if (series[id]) series[id][i] += v.q;
+    const it = S.items[id];
+    (it?.bom || []).forEach(b => { if (series[b.itemId]) series[b.itemId][i] += v.q * b.qty; });  // component usage via BOM
+  }));
+  const res = {};
+  Object.entries(series).forEach(([id, arr]) => { const pos = arr.map(x => Math.max(0, x)); res[id] = {avg: U.mean(pos), sd: U.std(pos), total: U.sum(pos), days: arr.length, series: pos}; });
+  res._from = from; res._to = to; res._days = days;
+  return res;
+});
+
+C.leadTime = it => it.type === 'finished' ? (+SY.settings().productionLeadDays || 2) : (+it.leadTimeDays || 0);
+
+C.openPOQty = itemId => U.sum(Object.values(S.purchaseOrders).filter(p => ['Order Sent', 'Received'].includes(p.status)),
+  p => U.sum((p.lines || []).filter(l => l.itemId === itemId), l => Math.max(0, l.qty - (l.received || 0))));
+C.openWOQty = itemId => U.sum(Object.values(S.productionOrders).filter(w => w.itemId === itemId && ['Planned', 'In Progress'].includes(w.status)), w => w.status === 'Planned' ? w.qtyPlanned : w.qtyStarted);
+C.allocated = itemId => U.sum(Object.values(S.salesOrders).filter(o => o.status === 'Order Placed'), o => U.sum((o.lines || []).filter(l => l.itemId === itemId), l => Math.max(0, l.qty - (l.fulfilled || 0))));
+C.sellableOnHand = itemId => U.sum(Object.values(S.locations).filter(l => l.sellable), l => SY.qty(itemId, l.id));
+
+/* inventory policy: reorder point (lead-time demand + safety stock), EOQ, periodic review */
+C.policy = (itemId, opts = {}) => cached('pol' + itemId + JSON.stringify(opts), () => {
+  const it = S.items[itemId]; if (!it) return null;
+  const set = SY.settings();
+  const dem = C.demandAll(set.lookbackDays)[itemId] || {avg: 0, sd: 0};
+  const fc = opts.useForecast && C.forecastDaily(itemId);
+  const avg = fc != null && fc !== false ? fc : dem.avg;
+  const sd = dem.sd;
+  const L = C.leadTime(it), z = +set.serviceZ || 1.65, T = +set.reviewPeriodDays || 14;
+  const S_ = +set.orderingCost || 0, Hpct = +set.holdingCostPct || 0.25;
+  const H = Hpct * (it.avgCost || 0);
+  const D = avg * 365;
+  const ss = z * sd * Math.sqrt(L);
+  const rop = avg * L + ss;
+  const eoq = H > 0 && D > 0 ? Math.sqrt(2 * D * S_ / H) : 0;
+  const onHand = SY.onHand(itemId);
+  const onOrder = it.type === 'finished' ? C.openWOQty(itemId) : C.openPOQty(itemId);
+  const allocated = C.allocated(itemId);
+  const ip = onHand + onOrder - allocated;
+  const below = ip <= rop && avg > 0;
+  const eoqU = Math.max(1, Math.ceil(eoq));
+  const suggest = below ? eoqU * Math.max(1, Math.ceil((rop - ip + 1) / eoqU)) : 0;
+  const daysToRop = avg > 0 ? (ip - rop) / avg : Infinity;
+  const orderBy = below ? U.today() : isFinite(daysToRop) ? U.addDays(U.today(), Math.floor(daysToRop)) : null;
+  const target = avg * (T + L) + z * sd * Math.sqrt(T + L);
+  const periodicQty = Math.max(0, Math.ceil(target - ip));
+  const annualOrderCost = eoq > 0 ? (D / eoq) * S_ : 0, annualHoldCost = (eoq / 2) * H;
+  return {it, avg, sd, L, z, ss, rop, eoq, D, H, S: S_, onHand, onOrder, allocated, ip, below, suggest, orderBy,
+    daysSupply: avg > 0 ? onHand / avg : Infinity, target, periodicQty, T, annualOrderCost, annualHoldCost, usingForecast: fc != null && fc !== false};
+});
+
+/* availability & backorders */
+C.availability = itemId => {
+  const it = S.items[itemId];
+  const sellable = C.sellableOnHand(itemId), alloc = C.allocated(itemId);
+  const atp = sellable - alloc;
+  const back = Math.max(0, -atp);
+  let eta = null, source = '';
+  if (atp <= 0 || sellable <= 0) {
+    if (it.type === 'finished') {
+      const w = Object.values(S.productionOrders).filter(w => w.itemId === itemId && ['Planned', 'In Progress'].includes(w.status)).sort((a, b) => (a.dueDate > b.dueDate ? 1 : -1))[0];
+      if (w) { eta = w.dueDate < U.today() ? U.today() : w.dueDate; source = 'WO-' + w.number; }
+      else {
+        // must make: limited by slowest component availability
+        const short = (it.bom || []).filter(b => SY.onHand(b.itemId) < b.qty * Math.max(1, back));
+        const compLT = short.length ? Math.max(...short.map(b => C.leadTime(S.items[b.itemId] || {}))) : 0;
+        eta = U.addDays(U.today(), C.leadTime(it) + compLT); source = short.length ? 'Components needed + production' : 'Production lead time';
+      }
+    } else {
+      const p = Object.values(S.purchaseOrders).filter(p => ['Order Sent', 'Received'].includes(p.status) && p.lines.some(l => l.itemId === itemId && l.qty > (l.received || 0))).sort((a, b) => (a.expectedDate > b.expectedDate ? 1 : -1))[0];
+      if (p) { eta = p.expectedDate < U.today() ? U.today() : p.expectedDate; source = 'PO-' + p.number; }
+      else { eta = U.addDays(U.today(), C.leadTime(it)); source = 'Supplier lead time'; }
+    }
+  }
+  return {sellable, alloc, atp, back, eta, source};
+};
+
+/* ---------- MRP ---------- */
+C.mrp = (opts = {}) => cached('mrp' + JSON.stringify(opts), () => {
+  const today = U.today();
+  const weeks = [0, 1, 2, 3].map(k => ({k, start: U.addDays(today, 7 * k), end: U.addDays(today, 7 * k + 6)}));
+  const horizonEnd = weeks[3].end;
+  const wk = d => d <= weeks[0].end ? 0 : d <= weeks[1].end ? 1 : d <= weeks[2].end ? 2 : d <= weeks[3].end ? 3 : -1;
+  const gross = {}, firstDue = {}, peg = {};
+  const fgLeft = {};
+  const orders = Object.values(S.salesOrders).filter(o => o.status === 'Order Placed').sort((a, b) => (a.dueDate > b.dueDate ? 1 : -1));
+  const parents = [];
+  orders.forEach(o => {
+    const w = wk(o.dueDate); if (w < 0) return;
+    (o.lines || []).forEach(l => {
+      const it = S.items[l.itemId]; if (!it) return;
+      let rem = Math.max(0, l.qty - (l.fulfilled || 0)); if (!rem) return;
+      if (it.bom?.length) {
+        if (opts.netFG) { if (fgLeft[it.id] == null) fgLeft[it.id] = Math.max(0, SY.onHand(it.id) + C.openWOQty(it.id)); const use = Math.min(fgLeft[it.id], rem); fgLeft[it.id] -= use; rem -= use; }
+        parents.push({so: o.number, soId: o.id, itemId: it.id, qty: rem, due: o.dueDate, week: w});
+        it.bom.forEach(b => {
+          const need = rem * b.qty; if (!need) return;
+          ((gross[b.itemId] ||= [0, 0, 0, 0]))[w] += need;
+          const fd = (firstDue[b.itemId] ||= [null, null, null, null]); if (!fd[w] || o.dueDate < fd[w]) fd[w] = o.dueDate < today ? today : o.dueDate;
+          (peg[b.itemId] ||= []).push({so: o.number, parent: it.name, qty: need, due: o.dueDate});
+        });
+      } else if (it.type !== 'finished') {
+        ((gross[it.id] ||= [0, 0, 0, 0]))[w] += rem;
+        const fd = (firstDue[it.id] ||= [null, null, null, null]); if (!fd[w] || o.dueDate < fd[w]) fd[w] = o.dueDate < today ? today : o.dueDate;
+        (peg[it.id] ||= []).push({so: o.number, parent: it.name + ' (resale)', qty: rem, due: o.dueDate});
+      }
+    });
+  });
+  const rows = [];
+  const ids = opts.showAll ? Object.values(S.items).filter(i => i.type !== 'finished').map(i => i.id) : Object.keys(gross);
+  ids.forEach(id => {
+    const it = S.items[id]; if (!it) return;
+    const g = gross[id] || [0, 0, 0, 0];
+    const receipts = [0, 0, 0, 0];
+    Object.values(S.purchaseOrders).filter(p => ['Order Sent', 'Received'].includes(p.status)).forEach(p => p.lines.forEach(l => {
+      if (l.itemId !== id) return; const rem = Math.max(0, l.qty - (l.received || 0)); if (!rem) return;
+      const w = p.expectedDate <= weeks[0].end ? 0 : wk(p.expectedDate); if (w >= 0) receipts[w] += rem;
+    }));
+    const onHand = SY.onHand(id);
+    const L = C.leadTime(it);
+    const pol = C.policy(id);
+    let proj = onHand;
+    const wkRows = weeks.map((W, i) => {
+      const begin = proj, avail = begin + receipts[i];
+      const net = Math.max(0, g[i] - avail);
+      let planned = 0;
+      if (net > 0) planned = opts.lot === 'EOQ' ? Math.max(Math.ceil(net), Math.ceil(pol?.eoq || 0)) : Math.ceil(net);
+      const end = avail + planned - g[i];
+      proj = end;
+      const reqDate = (firstDue[id] || [])[i] || W.start;
+      const orderBy = planned ? U.addDays(reqDate, -L) : null;
+      return {begin, gross: g[i], receipts: receipts[i], net, planned, end, reqDate, orderBy};
+    });
+    const totalPlanned = U.sum(wkRows, r => r.planned);
+    const firstOrder = wkRows.find(r => r.planned);
+    let status = 'Covered';
+    if (firstOrder) status = firstOrder.orderBy < today ? 'Expedite' : firstOrder.orderBy <= U.addDays(today, 3) ? 'Order now' : 'Planned';
+    rows.push({it, onHand, L, weeks: wkRows, gross: U.sum(g), receipts: U.sum(receipts), totalPlanned, firstOrder, status, peg: peg[id] || [], supplier: S.suppliers[it.supplierId]});
+  });
+  const rank = {Expedite: 0, 'Order now': 1, Planned: 2, Covered: 3};
+  rows.sort((a, b) => rank[a.status] - rank[b.status] || a.it.name.localeCompare(b.it.name));
+  return {weeks, rows, parents, horizonEnd};
+});
+
+/* ---------- finance ---------- */
+C.opexPerDay = () => U.sum(Object.values(SY.settings().opex || {})) * 12 / 365;
+C.pnl = (from, to) => cached('pnl' + from + to, () => {
+  const sbd = C.salesByDay(from, to);
+  let gross = 0, disc = 0, ret = 0, cogs = 0, wo = 0, units = 0;
+  Object.values(sbd).forEach(day => Object.values(day).forEach(v => { gross += v.gross; disc += v.disc; ret += v.ret; cogs += v.cogs; wo += v.wo; units += v.q; }));
+  let tax = 0; Object.values(S.sales).forEach(s => { const d = (s.at || '').slice(0, 10); if (d >= from && d <= to) tax += +s.tax || 0; });
+  // inventory adjustments (cycle count / damage) at cost
+  let adj = 0; Object.values(S.moves).forEach(m => { const d = (m.at || '').slice(0, 10); if (m.type === 'adjust' && d >= from && d <= to) adj += -m.delta * (m.unitCost || 0); });
+  const days = U.daysBetween(from, to) + 1;
+  const opexLines = Object.entries(SY.settings().opex || {}).map(([k, v]) => [k, v * 12 / 365 * days]);
+  const opex = U.sum(opexLines, x => x[1]);
+  const netSales = gross - disc - ret;
+  const gp = netSales - cogs;
+  const writeoffs = wo + adj;
+  const noi = gp - writeoffs - opex;
+  return {from, to, days, gross, disc, ret, netSales, cogs, gp, gm: netSales ? gp / netSales : 0, writeoffs, adj, wo, opexLines, opex, noi, units, tax};
+});
+
+C.valuation = () => cached('val', () => {
+  const rows = SY.itemsList().map(it => {
+    const byLoc = {}; SY.locList().forEach(l => byLoc[l.id] = SY.qty(it.id, l.id));
+    const qty = U.sum(Object.values(byLoc));
+    return {it, byLoc, qty, cost: it.avgCost || 0, value: qty * (it.avgCost || 0)};
+  });
+  const byLoc = {}; SY.locList().forEach(l => byLoc[l.id] = U.sum(rows, r => r.byLoc[l.id] * r.cost));
+  const byType = {}; rows.forEach(r => byType[r.it.type] = (byType[r.it.type] || 0) + r.value);
+  return {rows, byLoc, byType, total: U.sum(rows, r => r.value)};
+});
+
+C.turnover = (days = 90) => cached('turn' + days, () => {
+  const to = U.today(), from = U.addDays(to, -(days - 1));
+  const p = C.pnl(from, to);
+  const val = C.valuation();
+  // average inventory value: mean of (inventory value now) and (value at window start, rolled back through the inventory ledger)
+  let ledgerIn = 0;  // net value of all stock movements logged during the window (receipts, production, returns, sales, adjustments)
+  Object.values(S.moves).forEach(m => { const d = (m.at || '').slice(0, 10); if (d >= from && d <= to) ledgerIn += (m.delta || 0) * (m.unitCost || 0); });
+  const begin = Math.max(0, val.total - ledgerIn);
+  const avgInv = (begin + val.total) / 2;
+  const annualCogs = p.cogs * 365 / days;
+  const turns = avgInv > 0 ? annualCogs / avgInv : 0;
+  const received = ledgerIn;
+  const sbd = C.salesByDay(from, to);
+  const itemCogs = {}; Object.values(sbd).forEach(d => Object.entries(d).forEach(([id, v]) => itemCogs[id] = (itemCogs[id] || 0) + v.cogs));
+  const byItem = val.rows.map(r => {
+    const ac = (itemCogs[r.it.id] || 0) * 365 / days;
+    // components: usage at cost via BOM explosion
+    let use = ac;
+    if (r.it.type === 'component') { const dem = C.demandAll(days)[r.it.id]; use = (dem?.avg || 0) * 365 * r.cost; }
+    return {...r, annualCogs: use, turns: r.value > 0 ? use / r.value : 0, dos: use > 0 ? r.value / (use / 365) : Infinity};
+  });
+  return {days, from, to, cogs: p.cogs, annualCogs, begin, end: val.total, avgInv, turns, dio: turns ? 365 / turns : Infinity, byItem, received};
+});
+
+/* ---------- supplier scorecard ---------- */
+C.scorecard = supId => cached('sc' + supId, () => {
+  const s = S.suppliers[supId]; if (!s) return null;
+  const pos = Object.values(S.purchaseOrders).filter(p => p.supplierId === supId);
+  const recd = pos.filter(p => p.receipts?.length);
+  const firstRec = p => p.receipts.map(r => r.date).sort()[0];
+  const onTime = recd.filter(p => firstRec(p) <= p.expectedDate).length;
+  const lts = recd.map(p => U.daysBetween(p.orderDate, firstRec(p)));
+  const ordered = U.sum(recd.filter(p => p.status === 'Closed' || p.lines.every(l => (l.received || 0) >= l.qty)), p => U.sum(p.lines, l => l.qty));
+  const closedOrFull = recd.filter(p => p.status === 'Closed' || p.lines.every(l => (l.received || 0) >= l.qty));
+  const got = U.sum(closedOrFull, p => U.sum(p.lines, l => Math.min(l.received || 0, l.qty)));
+  const fill = ordered ? got / ordered : (recd.length ? 1 : null);
+  const avgLT = lts.length ? U.mean(lts) : null;
+  const today = U.today();
+  const bills = recd.filter(p => !p.paid).map(p => {
+    const amt = U.sum(p.lines, l => (l.received || 0) * l.unitCost);
+    const due = p.dueDate || U.addDays(p.receivedDate || firstRec(p), s.netDays || 30);
+    return {po: p, amt, due, overdue: due < today, daysLeft: U.daysBetween(today, due)};
+  }).sort((a, b) => (a.due > b.due ? 1 : -1));
+  const owed = U.sum(bills, b => b.amt), overdue = U.sum(bills.filter(b => b.overdue), b => b.amt);
+  const onTimeRate = recd.length ? onTime / recd.length : null;
+  const ltScore = avgLT == null ? null : Math.max(0, 1 - Math.max(0, avgLT - s.leadTimeDays) / Math.max(1, s.leadTimeDays));
+  const parts = [[onTimeRate, 0.4], [fill, 0.35], [ltScore, 0.25]].filter(x => x[0] != null);
+  const score = parts.length ? 100 * U.sum(parts, x => x[0] * x[1]) / U.sum(parts, x => x[1]) : null;
+  const verdict = score == null ? 'No history' : score >= 90 ? 'Keep' : score >= 78 ? 'Watch' : 'Replace';
+  const spend = U.sum(recd, p => U.sum(p.lines, l => (l.received || 0) * l.unitCost));
+  const open = pos.filter(p => p.status === 'Order Sent').length;
+  return {s, pos, recd, onTime, onTimeRate, avgLT, quoted: s.leadTimeDays, ltScore, fill, ordered, got, bills, owed, overdue, score, verdict, spend, open,
+    trend: recd.sort((a, b) => (a.orderDate > b.orderDate ? 1 : -1)).map(p => ({po: p.number, date: p.orderDate, lt: U.daysBetween(p.orderDate, firstRec(p)), late: U.daysBetween(p.expectedDate, firstRec(p))}))};
+});
+
+/* ---------- production metrics ---------- */
+C.production = (from, to) => cached('prod' + from + to, () => {
+  const done = Object.values(S.productionOrders).filter(w => w.status === 'Completed' && w.finishedAt && w.finishedAt.slice(0, 10) >= from && w.finishedAt.slice(0, 10) <= to)
+    .sort((a, b) => (a.finishedAt > b.finishedAt ? -1 : 1));
+  const started = U.sum(done, w => w.qtyStarted), good = U.sum(done, w => w.qtyGood), scrap = U.sum(done, w => w.qtyScrap), rework = U.sum(done, w => w.qtyRework || 0);
+  const hrs = done.map(w => U.hoursBetween(w.startedAt, w.finishedAt));
+  const onTime = done.filter(w => w.finishedAt.slice(0, 10) <= w.dueDate).length;
+  const reasons = {}; done.forEach(w => { if (w.qtyScrap) reasons[w.scrapReason || 'Unspecified'] = (reasons[w.scrapReason || 'Unspecified'] || 0) + w.qtyScrap; });
+  const scrapCost = U.sum(done, w => w.qtyScrap * (w.materialCost / Math.max(1, w.qtyStarted)));
+  const matCost = U.sum(done, w => w.materialCost);
+  const byItem = {}; done.forEach(w => { const o = (byItem[w.itemId] ||= {orders: 0, started: 0, good: 0, scrap: 0}); o.orders++; o.started += w.qtyStarted; o.good += w.qtyGood; o.scrap += w.qtyScrap; });
+  return {done, orders: done.length, started, good, scrap, rework, yield: started ? good / started : null, scrapRate: started ? scrap / started : null,
+    fpy: started ? (good - rework) / started : null, reworkRate: started ? rework / started : null,
+    avgCycle: hrs.length ? U.mean(hrs) : null, uph: U.sum(hrs) ? good / U.sum(hrs) : null, onTimeRate: done.length ? onTime / done.length : null,
+    reasons, scrapCost, matCost, unitCost: good ? matCost / good : null, byItem};
+});
+
+/* ---------- sales reports ---------- */
+C.salesReport = (from, to) => cached('sr' + from + to, () => {
+  const sbd = C.salesByDay(from, to);
+  const days = C.dateList(from, to).map(d => { const v = Object.values(sbd[d] || {}); return {d, rev: U.sum(v, x => x.rev), cogs: U.sum(v, x => x.cogs), units: U.sum(v.filter((x, i) => true), x => x.q)}; });
+  const weeks = {}; days.forEach(x => { const w = U.weekStart(x.d); const o = (weeks[w] ||= {w, rev: 0, cogs: 0, units: 0}); o.rev += x.rev; o.cogs += x.cogs; o.units += x.units; });
+  const items = {}; Object.values(sbd).forEach(d => Object.entries(d).forEach(([id, v]) => { const o = (items[id] ||= {id, q: 0, rev: 0, cogs: 0}); o.q += v.q; o.rev += v.rev; o.cogs += v.cogs; }));
+  const top = Object.values(items).map(o => ({...o, it: S.items[o.id], gp: o.rev - o.cogs})).filter(o => o.it).sort((a, b) => b.rev - a.rev);
+  const channels = {}; Object.values(S.sales).forEach(s => { const d = (s.at || '').slice(0, 10); if (d < from || d > to) return; channels[s.channel || 'POS'] = (channels[s.channel || 'POS'] || 0) + U.sum(s.lines || [], l => l.revenue); });
+  let histRev = 0; Object.values(S.history).forEach(m => Object.entries(m.days || {}).forEach(([d, it]) => { if (d >= from && d <= to) histRev += U.sum(Object.values(it), v => v[1]); }));
+  if (histRev) channels['Prior POS (imported history)'] = histRev;
+  return {days, weeks: Object.values(weeks).sort((a, b) => (a.w > b.w ? 1 : -1)), top, channels, rev: U.sum(days, x => x.rev), cogs: U.sum(days, x => x.cogs)};
+});
+
+/* ---------- AI forecast hook ---------- */
+C.forecastDaily = itemId => {
+  const f = S.forecasts.latest; if (!f || !f.items) return null;
+  const r = f.items[itemId]; if (!r) {
+    // component: explode finished-good forecasts through BOMs
+    let tot = 0, any = false;
+    Object.entries(f.items).forEach(([pid, v]) => { const p = S.items[pid]; (p?.bom || []).forEach(b => { if (b.itemId === itemId) { tot += (v.daily || 0) * b.qty; any = true; } }); });
+    return any ? tot : null;
+  }
+  return r.daily;
+};
+
+/* low-stock list for dashboards & reports */
+C.lowStock = (useForecast) => SY.itemsList().map(it => C.policy(it.id, {useForecast})).filter(p => p && p.below).sort((a, b) => (a.ip - a.rop) / Math.max(a.rop, 1) - (b.ip - b.rop) / Math.max(b.rop, 1));
+}

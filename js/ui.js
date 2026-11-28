@@ -1,0 +1,236 @@
+/* Smell Yeah! ERP — UI kit: shell, router, modals, tables, charts, barcode scanner */
+{
+const SY = window.SY, U = SY.U, S = SY.state;
+const UI = SY.UI = {views: {}, order: [], viewState: {}};
+const esc = U.esc;
+
+/* ---------- icons (simple strokes) ---------- */
+const P = {
+  dash: 'M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z', pos: 'M3 4h18v12H3zM8 20h8M12 16v4M7 8h4M7 12h2',
+  orders: 'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6M9 16h3', returns: 'M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
+  inv: 'M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10', items: 'M4 6h16M4 12h16M4 18h10', barcode: 'M4 5v14M7 5v14M10 5v14M14 5v14M17 5v14M20 5v14',
+  prod: 'M12 3c2 3 4 4.5 4 8a4 4 0 0 1-8 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-4 0-7zM6 21h12', po: 'M3 6h18l-2 9H5zM8 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM17 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2zM3 6 2 3',
+  sup: 'M3 21V9l9-6 9 6v12M9 21v-6h6v6', rep: 'M4 4v6h6M20 20v-6h-6M5 15a7 7 0 0 0 12 3M19 9A7 7 0 0 0 7 6',
+  mrp: 'M4 4h16v16H4zM4 9h16M9 4v16', ai: 'M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2zM19 15l1 2 2 1-2 1-1 2-1-2-2-1 2-1z', fin: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+  rep2: 'M4 19h16M6 15l4-4 3 3 5-6', chat: 'M4 5h16v11H8l-4 4z', set: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2',
+  info: 'M12 8h.01M11 12h1v5h1M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z', scan: 'M3 7V3h4M17 3h4v4M21 17v4h-4M7 21H3v-4M7 8v8M10 8v8M13 8v8M17 8v8',
+  menu: 'M3 6h18M3 12h18M3 18h18', out: 'M15 4h4v16h-4M10 17l5-5-5-5M15 12H3', cam: 'M4 7h3l2-3h6l2 3h3v12H4zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', plus: 'M12 5v14M5 12h14',
+};
+UI.icon = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[k] || P.info}"/></svg>`;
+
+/* ---------- small builders ---------- */
+UI.kpi = (l, v, s = '', cls = '') => `<div class="card kpi ${cls}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
+UI.badge = (t, k = '') => `<span class="badge ${k ? 'b-' + k : ''}">${esc(t)}</span>`;
+UI.status = st => UI.badge(st, {'Order Placed': 'info', 'Order Sent': 'info', Fulfilled: 'ok', Received: 'ok', Completed: 'ok', Closed: '', Cancelled: 'bad', Draft: '', Planned: 'warn', 'In Progress': 'ember',
+  Keep: 'ok', Watch: 'warn', Replace: 'bad', Expedite: 'bad', 'Order now': 'warn', Covered: 'ok'}[st] ?? '');
+UI.table = (cols, rows, opts = {}) => {
+  if (!rows.length) return `<div class="tw"><div class="empty">${opts.empty || 'Nothing here yet.'}</div></div>`;
+  return `<div class="tw"><table class="${opts.cls || ''}"><thead><tr>${cols.map(c => `<th class="${c.n ? 'n' : ''}">${c.h}</th>`).join('')}</tr></thead><tbody>${
+    rows.map((r, i) => `<tr ${opts.click ? `class="click" data-k="${esc(opts.key ? opts.key(r) : i)}"` : ''}>${cols.map(c => `<td class="${c.n ? 'n' : ''} ${c.cls || ''}">${c.f(r, i)}</td>`).join('')}</tr>`).join('')
+  }${opts.foot ? `<tr class="tot">${opts.foot}</tr>` : ''}</tbody></table></div>`;
+};
+UI.itemOptions = (pred = () => true, sel = '') => SY.itemsList(pred).map(i => `<option value="${i.id}" ${i.id === sel ? 'selected' : ''}>${esc(i.name)} (${i.sku})</option>`).join('');
+UI.locOptions = (sel = '', pred = () => true) => SY.locList().filter(pred).map(l => `<option value="${l.id}" ${l.id === sel ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
+UI.supOptions = (sel = '') => Object.values(S.suppliers).sort((a, b) => a.name.localeCompare(b.name)).map(s => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+UI.custOptions = (sel = '') => `<option value="">Walk-in customer</option>` + Object.values(S.customers).sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+UI.qtyFmt = (q, it) => U.num(q, it && it.uom !== 'ea' ? 1 : 0) + (it && it.uom !== 'ea' ? ' ' + it.uom : '');
+UI.scentColor = it => ({C1: '#8a5a2b', P2: '#3f6b4a', L3: '#5b3a29', S4: '#8c9a6a', A5: '#c4621d'}[(it?.id || '').split('-')[1]] || '#a08a74');
+UI.vs = (k, def) => (UI.viewState[k] ??= (typeof def === 'function' ? def() : def));
+
+/* ---------- toast / modal / confirm ---------- */
+UI.toast = (msg, kind = '') => {
+  const t = document.createElement('div'); t.className = 'toast ' + kind; t.textContent = msg;
+  document.getElementById('toasts').append(t); setTimeout(() => t.remove(), kind === 'bad' ? 7000 : 4000);
+};
+UI.modal = ({title, body, foot = '', wide = false, onMount}) => {
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true"><div class="modal-h"><h2>${title}</h2><button class="x" aria-label="Close">×</button></div><div class="modal-b">${body}</div>${foot ? `<div class="modal-f">${foot}</div>` : ''}</div>`;
+  document.body.append(bg);
+  const close = () => { bg.remove(); UI.modalOpen = Math.max(0, (UI.modalOpen || 1) - 1); if (UI.pending) UI.refresh(); };
+  UI.modalOpen = (UI.modalOpen || 0) + 1;
+  bg.querySelector('.x').onclick = close;
+  bg.addEventListener('mousedown', e => { if (e.target === bg) close(); });
+  const m = {el: bg.querySelector('.modal'), close, $: s => bg.querySelector(s), $$: s => [...bg.querySelectorAll(s)]};
+  onMount?.(m);
+  setTimeout(() => bg.querySelector('[autofocus]')?.focus(), 30);
+  return m;
+};
+UI.confirm = (title, text, okLabel = 'Confirm') => new Promise(res => {
+  const m = UI.modal({title, body: `<p style="margin:0">${text}</p>`, foot: `<button class="btn" data-n>Cancel</button><button class="btn pri" data-y>${okLabel}</button>`});
+  m.$('[data-n]').onclick = () => { m.close(); res(false); };
+  m.$('[data-y]').onclick = () => { m.close(); res(true); };
+});
+UI.run = async (btn, fn, okMsg) => {
+  if (btn) btn.disabled = true;
+  try { const r = await fn(); if (okMsg) UI.toast(typeof okMsg === 'function' ? okMsg(r) : okMsg, 'ok'); return r; }
+  catch (e) { console.error(e); UI.toast(e.user ? e.message : (e.code === 'invalid_argument' && !SY.status.canWrite ? 'Your Claude account can view but not change this data. Ask the owner to invite you as an Editor.' : 'Something went wrong: ' + (e.message || e.code || e)), 'bad'); }
+  finally { if (btn) btn.disabled = false; }
+};
+
+/* ---------- charts ---------- */
+const charts = new Map();
+UI.chart = (id, cfg) => {
+  const el = document.getElementById(id); if (!el || !window.Chart) return;
+  charts.get(id)?.destroy();
+  const probe = v => { const d = document.createElement('i'); d.style.color = `var(${v})`; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c; };
+  Chart.defaults.font.family = 'Barlow, system-ui, sans-serif'; Chart.defaults.color = probe('--muted') || '#7a6555';
+  Chart.defaults.borderColor = probe('--line') || '#e6d9c6';
+  cfg.options = Object.assign({responsive: true, maintainAspectRatio: false, animation: {duration: 250}, plugins: {legend: {labels: {boxWidth: 12, boxHeight: 12}}}}, cfg.options || {});
+  charts.set(id, new Chart(el, cfg));
+};
+UI.col = {ember: '#c4621d', espresso: '#5b3a29', pine: '#3f6b4a', sage: '#8c9a6a', amber: '#d9a441', slate: '#4a5d78', brick: '#b23a2a', sand: '#cbb89c'};
+
+/* ---------- barcode ---------- */
+UI.barcodeSVG = (code, opts = {}) => {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  try { JsBarcode(s, code, Object.assign({format: code.length === 13 ? 'EAN13' : 'CODE128', width: 2, height: 56, fontSize: 15, margin: 6, background: '#ffffff', lineColor: '#111'}, opts)); } catch (e) { return ''; }
+  return s.outerHTML;
+};
+
+/* decode a barcode from a photo (ZXing → BarcodeDetector fallback) */
+UI.decodeImage = async file => {
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+  const W = img.naturalWidth, H = img.naturalHeight;
+  // draw a (cropped, rotated, scaled) view of the photo into a canvas
+  const view = (crop, deg, target) => {
+    const cw = W * crop, chh = H * crop, sx = (W - cw) / 2, sy = (H - chh) / 2;
+    const sc = Math.min(1.5, target / Math.max(cw, chh));
+    const w = Math.round(cw * sc), h = Math.round(chh * sc);
+    const c = document.createElement('canvas'); const g = c.getContext('2d', {willReadFrequently: true});
+    if (deg === 90) { c.width = h; c.height = w; g.translate(h / 2, w / 2); g.rotate(Math.PI / 2); g.drawImage(img, sx, sy, cw, chh, -w / 2, -h / 2, w, h); }
+    else { c.width = w; c.height = h; g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.translate(w / 2, h / 2); g.rotate(deg * Math.PI / 180); g.drawImage(img, sx, sy, cw, chh, -w / 2, -h / 2, w, h); }
+    return c;
+  };
+  const tries = [];
+  for (const crop of [1, 0.6, 0.38]) for (const deg of [0, -6, 6, 90, -12, 12]) for (const t of [1400, 2200]) tries.push([crop, deg, t]);
+  if (window.ZXing) {
+    const hints = new Map();
+    hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.EAN_8]);
+    const reader = new ZXing.MultiFormatReader(); reader.setHints(hints);
+    const t0 = performance.now();
+    for (const [crop, deg, t] of tries) {
+      if (performance.now() - t0 > 6000) break;
+      try {
+        const lum = new ZXing.HTMLCanvasElementLuminanceSource(view(crop, deg, t));
+        for (const Bin of [ZXing.HybridBinarizer, ZXing.GlobalHistogramBinarizer]) {
+          try { const r = reader.decode(new ZXing.BinaryBitmap(new Bin(lum))); if (r) return r.getText(); } catch {}
+        }
+      } catch {}
+      await new Promise(r => setTimeout(r, 0));
+    }
+  }
+  if ('BarcodeDetector' in window) {
+    try { const d = new BarcodeDetector(); const r = await d.detect(img); if (r[0]) return r[0].rawValue; } catch {}
+  }
+  return null;
+};
+
+/* AI fallback: Claude reads the digits printed under the bars */
+UI.aiReadBarcode = async file => {
+  const sample = await (window.claude?.use?.('sample') ?? null); if (!sample) return null;
+  const lim = await sample.limits().catch(() => null); if (!lim?.images) return null;
+  const known = Object.values(S.items).map(i => i.barcode).join(', ');
+  const r = await sample.json(`This photo shows a product barcode label. Read the 13-digit number printed under the bars. Valid codes in this store: ${known}. Reply with only JSON {"code": "<13 digits or empty string if unreadable>"}`, {images: [file], modelTier: 'quick'});
+  return /^\d{8,14}$/.test(r?.code || '') ? r.code : null;
+};
+
+/* scanner dialog: photo (phone camera) or keyboard / USB scanner entry */
+UI.scan = ({title = 'Scan barcode', onCode, keepOpen = false, hint = ''} = {}) => {
+  const m = UI.modal({title, body: `
+    <div class="stack">
+      ${hint ? `<div class="note">${hint}</div>` : ''}
+      <label class="btn pri" style="min-height:64px;font-size:17px;cursor:pointer">${UI.icon('cam')} Take photo of barcode
+        <input type="file" accept="image/*" capture="environment" hidden data-file></label>
+      <div class="muted small" style="text-align:center">On a phone this opens the camera. Fill most of the photo with the barcode.</div>
+      <div><label for="scan-txt">Or type / use a USB scanner</label>
+      <form class="row" data-f><input id="scan-txt" inputmode="numeric" autocomplete="off" placeholder="Barcode or SKU" autofocus style="flex:1"><button class="btn dark">Add</button></form></div>
+      <div data-out class="small"></div>
+    </div>`});
+  const out = m.$('[data-out]');
+  const handle = code => {
+    const it = SY.byBarcode(code);
+    if (!it) { out.innerHTML = `<span class="badge b-bad">No item with barcode ${esc(code)}</span>`; return; }
+    out.innerHTML = `<span class="badge b-ok">✓ ${esc(it.name)}</span>`;
+    onCode(it, code);
+    if (!keepOpen) setTimeout(m.close, 350);
+  };
+  m.$('[data-f]').onsubmit = e => { e.preventDefault(); const v = m.$('#scan-txt').value.trim(); if (v) { handle(v); m.$('#scan-txt').value = ''; } };
+  m.$('[data-file]').onchange = async e => {
+    const f = e.target.files[0]; if (!f) return;
+    out.innerHTML = '<span class="badge b-info">Reading barcode…</span>';
+    let code = await UI.decodeImage(f).catch(() => null);
+    if (!code) { out.innerHTML = '<span class="badge b-info">Trying AI vision…</span>'; code = await UI.aiReadBarcode(f).catch(() => null); }
+    if (code) handle(code);
+    else out.innerHTML = '<span class="badge b-bad">Couldn’t read that photo. Get closer, keep it flat and in focus, or type the number under the bars.</span>';
+    e.target.value = '';
+  };
+  return m;
+};
+
+/* USB scanner "keyboard wedge": fast digits + Enter anywhere outside inputs */
+let wedge = '', wedgeT = 0;
+document.addEventListener('keydown', e => {
+  const t = e.target; if (t.matches?.('input,textarea,select') || UI.modalOpen) return;
+  const now = Date.now(); if (now - wedgeT > 80) wedge = ''; wedgeT = now;
+  if (e.key === 'Enter' && wedge.length >= 6) { const it = SY.byBarcode(wedge); const v = UI.views[UI.cur]; if (it && v?.onScan) v.onScan(it); else if (it) UI.toast('Scanned ' + it.name); wedge = ''; return; }
+  if (/^[0-9A-Za-z-]$/.test(e.key)) wedge += e.key;
+});
+
+/* ---------- router & shell ---------- */
+UI.register = (id, v) => { UI.views[id] = {id, ...v}; UI.order.push(id); };
+UI.go = id => { if (location.hash !== '#' + id) location.hash = id; else UI.render(); };
+window.addEventListener('hashchange', () => { UI.closeMenu(); UI.render(); window.scrollTo(0, 0); });
+UI.closeMenu = () => { document.querySelector('.rail')?.classList.remove('open'); document.querySelector('.scrim')?.remove(); };
+
+UI.refresh = () => {
+  const a = document.activeElement;
+  if (a && a.closest?.('#main') && a.matches('input,textarea,select')) { UI.pending = true; return; }
+  UI.pending = false; UI.render(true);
+};
+document.addEventListener('focusout', () => setTimeout(() => { if (UI.pending) UI.refresh(); }, 250));
+
+UI.groups = [['Overview', ['dashboard']], ['Sell', ['pos', 'orders', 'returns']], ['Stock', ['inventory', 'items', 'barcodes']], ['Make', ['production']],
+  ['Buy', ['purchasing', 'suppliers', 'replenish']], ['Plan', ['mrp', 'forecast']], ['Money', ['finance', 'reports']], ['Assist', ['ask']], ['System', ['setup', 'about']]];
+
+UI.render = (soft) => {
+  const root = document.getElementById('root');
+  if (!SY.session) return SY.Login.render(root);
+  if (SY.session.customer) return SY.Portal.render(root, soft);
+  let id = (location.hash || '').slice(1); if (!UI.views[id]) id = 'dashboard';
+  UI.cur = id; const v = UI.views[id];
+  const me = SY.session.staff;
+  if (!root.querySelector('.app')) {
+    root.innerHTML = `<div class="app"><aside class="rail"><div class="brand"><img src="assets/logo-sm.jpg" alt="Smell Yeah! Candles logo"><div><b>Smell Yeah!</b><small>Candle ERP</small></div></div><nav class="nav" id="nav"></nav></aside>
+      <div><header class="top" id="top"></header><main class="main" id="main"></main></div></div>`;
+  }
+  const counts = {orders: Object.values(S.salesOrders).filter(o => o.status === 'Order Placed').length, purchasing: Object.values(S.purchaseOrders).filter(p => p.status === 'Order Sent').length,
+    production: Object.values(S.productionOrders).filter(w => ['Planned', 'In Progress'].includes(w.status)).length, replenish: C_low()};
+  document.getElementById('nav').innerHTML = UI.groups.map(([g, ids]) => `<div class="nav-h">${g}</div>` + ids.filter(i => UI.views[i]).map(i => `<a href="#${i}" class="${i === id ? 'on' : ''}">${UI.icon(UI.views[i].icon)}<span>${UI.views[i].nav || UI.views[i].title}</span>${counts[i] ? `<span class="pill">${counts[i]}</span>` : ''}</a>`).join('')).join('');
+  const st = SY.status;
+  document.getElementById('top').innerHTML = `<button class="btn ghost menu-btn" aria-label="Menu" data-menu>${UI.icon('menu')}</button>
+    <h1>${v.title}<span class="sub">${v.sub || ''}</span></h1>
+    <div class="live" title="Changes from other users appear automatically"><span class="dot ${st.connected ? '' : 'off'}"></span>${st.connected ? 'Live' : 'Connecting…'}</div>
+    <button class="btn sm scanbtn" data-scan>${UI.icon('scan')} Scan</button>
+    <div class="chip"><span><b>${esc(me.name)}</b> <small>· ${esc(me.role)}</small></span><button class="btn sm ghost" data-out title="Sign out" aria-label="Sign out">${UI.icon('out')}</button></div>`;
+  const top = document.getElementById('top');
+  top.querySelector('[data-out]').onclick = () => { SY.session = null; U.store.del('session'); UI.render(); };
+  top.querySelector('[data-menu]').onclick = () => { const r = document.querySelector('.rail'); r.classList.add('open'); const s = document.createElement('div'); s.className = 'scrim'; s.onclick = UI.closeMenu; document.body.append(s); };
+  top.querySelector('[data-scan]').onclick = () => UI.scan({title: 'Scan item', onCode: it => v.onScan ? v.onScan(it) : UI.itemCard(it)});
+  const main = document.getElementById('main');
+  const y = window.scrollY;
+  try { main.innerHTML = v.render(); v.after?.(main); }
+  catch (e) { console.error(e); main.innerHTML = `<div class="card"><h2>This screen hit an error</h2><pre class="small">${esc(e.stack || e)}</pre></div>`; }
+  if (soft) window.scrollTo(0, y);
+};
+const C_low = () => { try { return SY.C.lowStock().length; } catch { return 0; } };
+
+/* quick item card (from scan anywhere) */
+UI.itemCard = it => {
+  const a = SY.C.availability(it.id), p = SY.C.policy(it.id);
+  UI.modal({title: esc(it.name), body: `<div class="stack"><div class="row">${UI.badge(it.type)} ${UI.badge(it.sku)} <span class="muted small">Barcode ${it.barcode}</span></div>
+    ${UI.table([{h: 'Location', f: l => esc(l.name)}, {h: 'On hand', n: 1, f: l => UI.qtyFmt(SY.qty(it.id, l.id), it)}], SY.locList())}
+    <div class="grid g3">${UI.kpi('Avg cost', U.money(it.avgCost))}${UI.kpi('Price', U.money(it.price))}${UI.kpi('Reorder point', U.num(p.rop, 1))}</div>
+    ${a.back ? `<div class="note">Backordered ${U.num(a.back)} · est. available ${U.fmtDate(a.eta)} (${a.source})</div>` : ''}</div>`});
+};
+}

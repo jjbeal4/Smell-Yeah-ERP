@@ -1,0 +1,286 @@
+/* Smell Yeah! ERP — Dashboard, Point of Sale, Sales Orders, Returns & Exchanges */
+{
+const SY = window.SY, U = SY.U, S = SY.state, UI = SY.UI, C = SY.C, O = SY.O, esc = U.esc;
+
+/* ================= DASHBOARD ================= */
+UI.register('dashboard', {title: 'Dashboard', sub: 'Live snapshot of Smell Yeah! — every number is computed from stored transactions', icon: 'dash',
+  render() {
+    const t = U.today(), d30 = U.addDays(t, -29), p30a = U.addDays(t, -59), p30b = U.addDays(t, -30);
+    const today = C.pnl(t, t), m = C.pnl(d30, t), prev = C.pnl(p30a, p30b);
+    const val = C.valuation(), tv = C.turnover(90), low = C.lowStock(), mrp = C.mrp();
+    const chg = prev.netSales ? (m.netSales - prev.netSales) / prev.netSales : 0;
+    const openSO = Object.values(S.salesOrders).filter(o => o.status === 'Order Placed');
+    const lateWO = Object.values(S.productionOrders).filter(w => w.status !== 'Completed' && w.status !== 'Cancelled' && w.dueDate < t);
+    const latePO = Object.values(S.purchaseOrders).filter(p => p.status === 'Order Sent' && p.expectedDate < t);
+    const bills = Object.values(S.suppliers).flatMap(s => C.scorecard(s.id)?.bills || []).filter(b => b.daysLeft <= 7);
+    const exp = mrp.rows.filter(r => r.status === 'Expedite' || r.status === 'Order now');
+    const actions = [
+      ...exp.map(r => [`MRP: order ${UI.qtyFmt(r.totalPlanned, r.it)} of ${esc(r.it.name)} by ${U.fmtShort(r.firstOrder.orderBy)}`, r.status === 'Expedite' ? 'bad' : 'warn', 'mrp']),
+      ...low.slice(0, 5).map(p => [`Below reorder point: ${esc(p.it.name)} (position ${U.num(p.ip, 1)} vs ROP ${U.num(p.rop, 1)})`, 'warn', 'replenish']),
+      ...latePO.map(p => [`PO-${p.number} from ${esc(S.suppliers[p.supplierId]?.name)} is late (expected ${U.fmtShort(p.expectedDate)})`, 'bad', 'purchasing']),
+      ...lateWO.map(w => [`WO-${w.number} ${esc(SY.item(w.itemId)?.name)} past due`, 'bad', 'production']),
+      ...bills.map(b => [`Pay ${esc(S.suppliers[b.po.supplierId]?.name)} ${U.money(b.amt)} — due ${U.fmtShort(b.due)}`, b.overdue ? 'bad' : 'info', 'suppliers']),
+    ];
+    const feed = Object.values(S.moves).sort((a, b) => (a.at > b.at ? -1 : 1)).slice(0, 14);
+    return `<div class="grid g4">
+      ${UI.kpi('Net sales today', U.money(today.netSales), `${U.num(today.units)} units · ${Object.values(S.sales).filter(s => s.at?.startsWith(t)).length} transactions`, 'accent')}
+      ${UI.kpi('Net sales, last 30 days', U.money(m.netSales, 0), `<span style="color:var(${chg >= 0 ? '--ok' : '--bad'})">${chg >= 0 ? '▲' : '▼'} ${U.pct(Math.abs(chg))}</span> vs prior 30 days`)}
+      ${UI.kpi('Gross margin, 30 days', U.pct(m.gm), `Gross profit ${U.money(m.gp, 0)}`)}
+      ${UI.kpi('Inventory value', U.money(val.total, 0), `Turnover ${tv.turns.toFixed(1)}× / yr · ${Math.round(tv.dio)} days on hand`)}
+    </div>
+    <div class="grid g-side" style="margin-top:14px">
+      <div class="card"><div class="card-h"><h2>Weekly sales</h2><span class="muted small">Last 26 weeks · net sales and gross profit</span></div><div class="fig"><canvas id="ch-week"></canvas></div></div>
+      <div class="card"><div class="card-h"><h2>Needs attention</h2><span class="badge b-ember">${actions.length}</span></div>
+        <div class="feed">${actions.length ? actions.slice(0, 12).map(([txt, k, go]) => `<div><span class="badge b-${k}" style="flex:none">●</span><a href="#${go}" style="color:inherit;text-decoration:none">${txt}</a></div>`).join('') : '<div class="empty">All clear.</div>'}</div></div>
+    </div>
+    <div class="grid g3" style="margin-top:14px">
+      <div class="card"><div class="card-h"><h2>Top sellers · 30 days</h2></div><div class="fig sm"><canvas id="ch-top"></canvas></div></div>
+      <div class="card"><div class="card-h"><h2>Pipeline</h2></div><div class="stack">
+        <div class="row between"><span>Open sales orders</span><b>${openSO.length} · ${U.money(U.sum(openSO, o => U.sum(o.lines, l => l.qty * l.price)), 0)}</b></div>
+        <div class="row between"><span>Open purchase orders</span><b>${Object.values(S.purchaseOrders).filter(p => p.status === 'Order Sent').length}</b></div>
+        <div class="row between"><span>Production in progress</span><b>${Object.values(S.productionOrders).filter(w => w.status === 'In Progress').length} orders</b></div>
+        <div class="row between"><span>Items below reorder point</span><b>${low.length}</b></div>
+        <div class="row between"><span>Backordered items</span><b>${SY.itemsList().filter(i => C.availability(i.id).back > 0).length}</b></div>
+        <div class="row between"><span>Owed to suppliers</span><b>${U.money(U.sum(Object.values(S.suppliers), s => C.scorecard(s.id)?.owed || 0), 0)}</b></div></div></div>
+      <div class="card"><div class="card-h"><h2>Live activity</h2><span class="muted small">All users</span></div>
+        <div class="feed">${feed.length ? feed.map(mv => `<div><b>${esc(mv.by)}</b> ${moveText(mv)}<time>${U.fmtTime(mv.at)}</time></div>`).join('') : '<div class="empty">No activity yet — ring up a sale and it shows here on every screen.</div>'}</div></div>
+    </div>`;
+  },
+  after() {
+    const t = U.today(), r = C.salesReport(U.addDays(U.weekStart(t), -7 * 25), t);
+    UI.chart('ch-week', {type: 'bar', data: {labels: r.weeks.map(w => U.fmtShort(w.w)), datasets: [
+      {label: 'Net sales', data: r.weeks.map(w => U.r2(w.rev)), backgroundColor: UI.col.ember, borderRadius: 4},
+      {label: 'Gross profit', data: r.weeks.map(w => U.r2(w.rev - w.cogs)), backgroundColor: UI.col.espresso, borderRadius: 4}]},
+      options: {scales: {y: {ticks: {callback: v => '$' + (v >= 1000 ? v / 1000 + 'k' : v)}}, x: {ticks: {maxRotation: 0, autoSkip: true, maxTicksLimit: 9}}}}});
+    const top = C.salesReport(U.addDays(t, -29), t).top.filter(x => x.it.type === 'finished').slice(0, 6);
+    UI.chart('ch-top', {type: 'bar', data: {labels: top.map(x => x.it.name.replace(' No.', '').replace(' · ', ' ')), datasets: [{label: 'Units', data: top.map(x => x.q), backgroundColor: top.map(x => UI.scentColor(x.it)), borderRadius: 4}]},
+      options: {indexAxis: 'y', plugins: {legend: {display: false}}}});
+  }});
+
+const moveText = mv => {
+  const it = SY.item(mv.itemId), q = UI.qtyFmt(Math.abs(mv.delta), it), loc = SY.loc(mv.locId)?.short || mv.locId;
+  return ({sale: `sold ${q} ${esc(it?.name)} at ${loc}`, return: `returned ${q} ${esc(it?.name)} → ${loc}`, 'return-scrap': `scrapped returned ${esc(it?.name)}`, exchange: `exchanged out ${q} ${esc(it?.name)}`,
+    transfer: `${mv.delta > 0 ? 'moved in' : 'moved out'} ${q} ${esc(it?.name)} at ${loc}`, adjust: `adjusted ${esc(it?.name)} ${mv.delta > 0 ? '+' : '−'}${q} at ${loc} (${esc(mv.reason)})`,
+    receipt: `received ${q} ${esc(it?.name)} into ${loc} (${mv.ref})`, issue: `issued ${q} ${esc(it?.name)} to ${mv.ref}`, produce: `completed ${q} ${esc(it?.name)} (${mv.ref})`}[mv.type] || `${mv.type} ${esc(it?.name)}`);
+};
+UI.moveText = moveText;
+
+/* ================= POINT OF SALE ================= */
+const pos = () => UI.vs('pos', {cart: [], loc: 'STR', cust: '', disc: 0, pay: 'Card', q: '', cat: 'all'});
+const addToCart = (it, n = 1) => {
+  const st = pos();
+  if (!['finished', 'resale'].includes(it.type)) { UI.toast(`${it.name} is a raw material — not sold at the register.`, 'bad'); return; }
+  const l = st.cart.find(x => x.itemId === it.id);
+  const have = SY.qty(it.id, st.loc), inCart = l ? l.qty : 0;
+  if (inCart + n > have) { const a = C.availability(it.id); UI.toast(`Only ${have} ${it.name} at ${SY.loc(st.loc).short}.` + (a.eta ? ` Next available ${U.fmtShort(a.eta)}.` : ''), 'bad'); return; }
+  if (l) l.qty += n; else st.cart.push({itemId: it.id, qty: n, price: it.price, discPct: 0});
+  UI.render(true);
+};
+const cartTotals = () => {
+  const st = pos(), rate = +SY.settings().taxRate || 0;
+  const sub = U.sum(st.cart, l => l.qty * l.price);
+  const lineDisc = U.sum(st.cart, l => l.qty * l.price * (l.discPct || 0) / 100);
+  const ord = (sub - lineDisc) * (st.disc || 0) / 100;
+  const disc = lineDisc + ord, tax = (sub - disc) * rate;
+  return {sub, disc, tax, total: sub - disc + tax, rate};
+};
+UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completing a sale reduces stock and records revenue & cost', icon: 'pos', nav: 'Point of Sale',
+  onScan: it => { UI.go('pos'); addToCart(it); },
+  render() {
+    const st = pos(), t = cartTotals();
+    const sellables = SY.itemsList(i => i.type === 'finished' || i.type === 'resale')
+      .filter(i => st.cat === 'all' || (st.cat === 'c8' ? i.size === '8 oz' : st.cat === 'c16' ? i.size === '16 oz' : i.type === 'resale'))
+      .filter(i => !st.q || (i.name + i.sku + i.barcode).toLowerCase().includes(st.q.toLowerCase()));
+    return `<div class="pos">
+      <div class="stack">
+        <div class="row"><input id="pos-q" placeholder="Search items or type a barcode…" value="${esc(st.q)}" style="flex:1;min-width:200px">
+          <button class="btn scanbtn" data-scanpos>${UI.icon('scan')} Scan to add</button></div>
+        <div class="seg">${[['all', 'All'], ['c8', '8 oz'], ['c16', '16 oz'], ['acc', 'Accessories']].map(([k, l]) => `<button data-cat="${k}" class="${st.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="tiles">${sellables.map(i => { const q = SY.qty(i.id, st.loc); return `<button class="tile ${q <= 0 ? 'out' : ''}" data-add="${i.id}">
+          <span class="swatch" style="background:${UI.scentColor(i)}"></span><b>${esc(i.name)}</b><span class="q">${q} at ${SY.loc(st.loc)?.short}</span><span class="p">${U.money(i.price)}</span></button>`; }).join('') || '<div class="empty">No items match.</div>'}</div>
+      </div>
+      <div class="card" style="position:sticky;top:90px">
+        <div class="fields" style="margin-bottom:6px">
+          <div><label for="pos-loc">Register location</label><select id="pos-loc">${UI.locOptions(st.loc, l => l.sellable)}</select></div>
+          <div><label for="pos-cust">Customer</label><select id="pos-cust">${UI.custOptions(st.cust)}</select></div></div>
+        <div>${st.cart.length ? st.cart.map((l, i) => { const it = SY.item(l.itemId); return `<div class="cart-line"><div><b>${esc(it.name)}</b><div class="small muted">${U.money(l.price)} ea
+          · disc <input data-ld="${i}" value="${l.discPct || 0}" inputmode="decimal" style="width:52px;min-height:28px;padding:2px 6px;font-size:13px;display:inline-block"> %</div></div>
+          <div class="qty"><button data-dec="${i}" aria-label="Less">−</button><span>${l.qty}</span><button data-inc="${i}" aria-label="More">+</button></div>
+          <b class="nowrap">${U.money(l.qty * l.price * (1 - (l.discPct || 0) / 100))}</b></div>`; }).join('') : '<div class="empty">Scan or tap an item to start a sale.</div>'}</div>
+        <div class="row" style="margin:10px 0"><label for="pos-disc" style="margin:0">Order discount %</label><input id="pos-disc" value="${st.disc}" inputmode="decimal" style="width:80px"></div>
+        <div class="totals"><div><span>Subtotal</span><span>${U.money(t.sub)}</span></div><div><span>Discounts</span><span>−${U.money(t.disc)}</span></div>
+          <div><span>Sales tax (${U.pct(t.rate, 2)})</span><span>${U.money(t.tax)}</span></div><div class="grand"><span>Total</span><span>${U.money(t.total)}</span></div></div>
+        <div class="row" style="margin-top:12px"><div class="seg">${['Card', 'Cash'].map(p => `<button data-pay="${p}" class="${st.pay === p ? 'on' : ''}">${p}</button>`).join('')}</div>
+          <button class="btn ghost sm" data-clear ${st.cart.length ? '' : 'disabled'}>Clear</button>
+          <button class="btn pri" style="flex:1" data-checkout ${st.cart.length ? '' : 'disabled'}>Complete sale · ${U.money(t.total)}</button></div>
+      </div></div>`;
+  },
+  after(el) {
+    const st = pos();
+    const q = el.querySelector('#pos-q');
+    q.oninput = U.debounce(() => { st.q = q.value; const hit = SY.byBarcode(q.value); if (hit && /^\d{8,}$/.test(q.value)) { st.q = ''; addToCart(hit); } else { UI.pending = false; UI.render(true); el.querySelector('#pos-q').focus(); const v = el.querySelector('#pos-q'); v.setSelectionRange(v.value.length, v.value.length); } }, 250);
+    el.querySelector('[data-scanpos]').onclick = () => UI.scan({title: 'Scan to add', keepOpen: true, hint: 'Keep scanning — each item is added to the cart. Close when done.', onCode: it => addToCart(it)});
+    el.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { st.cat = b.dataset.cat; UI.render(true); });
+    el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addToCart(SY.item(b.dataset.add)));
+    el.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => addToCart(SY.item(st.cart[b.dataset.inc].itemId)));
+    el.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { const l = st.cart[b.dataset.dec]; l.qty--; if (l.qty <= 0) st.cart.splice(b.dataset.dec, 1); UI.render(true); });
+    el.querySelectorAll('[data-ld]').forEach(i => i.onchange = () => { st.cart[i.dataset.ld].discPct = Math.min(100, Math.max(0, +i.value || 0)); UI.pending = false; UI.render(true); });
+    el.querySelector('#pos-disc').onchange = e => { st.disc = Math.min(100, Math.max(0, +e.target.value || 0)); UI.pending = false; UI.render(true); };
+    el.querySelector('#pos-loc').onchange = e => { st.loc = e.target.value; st.cart = []; UI.pending = false; UI.render(true); };
+    el.querySelector('#pos-cust').onchange = e => { st.cust = e.target.value; };
+    el.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { st.pay = b.dataset.pay; UI.render(true); });
+    el.querySelector('[data-clear]').onclick = () => { st.cart = []; UI.render(true); };
+    el.querySelector('[data-checkout]').onclick = e => UI.run(e.currentTarget, async () => {
+      const r = await O.sale({lines: st.cart, locId: st.loc, customerId: st.cust || null, orderDiscPct: st.disc, payment: st.pay});
+      st.cart = []; st.disc = 0; UI.render(true); UI.receipt(r);
+    });
+  }});
+
+UI.receipt = r => {
+  const cust = r.customerId ? S.customers[r.customerId] : null;
+  UI.modal({title: (r.type === 'sale' ? 'Sale complete' : r.type === 'exchange' ? 'Exchange complete' : 'Return complete'), body: `<div class="receipt">
+    <div class="c"><b style="font-size:16px">SMELL YEAH! CANDLES</b><br>${esc(SY.loc(r.locId)?.name)} · Provo, UT<br>${U.fmtTime(r.at)}</div><hr>
+    <div class="r"><span>${r.type.toUpperCase()} #${r.number}</span><span>${esc(r.staff)}</span></div>${cust ? `<div>Customer: ${esc(cust.name)}</div>` : ''}<hr>
+    ${r.lines.map(l => `<div>${esc(l.name)}</div><div class="r"><span>&nbsp;&nbsp;${l.qty} × ${U.money(l.price)}${l.discount ? ` (−${U.money(l.discount)})` : ''}</span><span>${U.money(l.revenue)}</span></div>${l.reason ? `<div>&nbsp;&nbsp;Reason: ${esc(l.reason)}</div>` : ''}`).join('')}<hr>
+    <div class="r"><span>Subtotal</span><span>${U.money(r.subtotal)}</span></div>${r.discount ? `<div class="r"><span>Discount</span><span>−${U.money(r.discount)}</span></div>` : ''}
+    <div class="r"><span>Tax ${U.pct(+SY.settings().taxRate, 2)}</span><span>${U.money(r.tax)}</span></div>
+    <div class="r" style="font-weight:700;font-size:15px"><span>${r.total < 0 ? 'REFUND' : 'TOTAL'}</span><span>${U.money(Math.abs(r.total))}</span></div>
+    <div class="r"><span>Paid by</span><span>${esc(r.payment)}</span></div><hr><div class="c">Thanks for lighting one up.<br>Returns within 30 days with receipt.</div></div>`,
+    foot: `<button class="btn" data-copy>Copy receipt text</button>`, onMount: m => m.$('[data-copy]').onclick = () => navigator.clipboard?.writeText(m.$('.receipt').innerText).then(() => UI.toast('Copied'), () => {})});
+};
+
+/* ================= SALES ORDERS ================= */
+const soState = () => UI.vs('so', {f: 'open'});
+UI.register('orders', {title: 'Sales Orders', sub: 'Order Placed → Fulfilled → Closed (or Cancelled) · confirmed orders drive MRP', icon: 'orders',
+  render() {
+    const st = soState();
+    const all = Object.values(S.salesOrders).sort((a, b) => b.number - a.number);
+    const rows = all.filter(o => st.f === 'all' || (st.f === 'open' ? o.status === 'Order Placed' : st.f === 'done' ? ['Fulfilled', 'Closed'].includes(o.status) : o.status === 'Cancelled'));
+    return `<div class="toolbar"><div class="seg">${[['open', 'Open'], ['done', 'Fulfilled / closed'], ['cx', 'Cancelled'], ['all', 'All']].map(([k, l]) => `<button data-f="${k}" class="${st.f === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <span style="flex:1"></span><button class="btn pri" data-new>${UI.icon('plus')} New sales order</button></div>
+      ${UI.table([{h: 'Order', f: o => `<b>SO-${o.number}</b>`}, {h: 'Customer', f: o => esc(S.customers[o.customerId]?.name || '—')}, {h: 'Channel', f: o => esc(o.channel)},
+        {h: 'Location', f: o => esc(SY.loc(o.locId)?.short)}, {h: 'Due', f: o => `<span class="nowrap">${U.fmtShort(o.dueDate)}</span>`}, {h: 'Items', f: o => o.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.name)}`).join('<br>')},
+        {h: 'Value', n: 1, f: o => U.money(U.sum(o.lines, l => l.qty * l.price))}, {h: 'Stock check', f: o => o.status === 'Order Placed' ? stockBadge(o) : ''}, {h: 'Status', f: o => UI.status(o.status)}],
+        rows, {click: 1, key: o => o.id, empty: 'No orders in this view.'})}`;
+  },
+  after(el) {
+    el.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { soState().f = b.dataset.f; UI.render(true); });
+    el.querySelector('[data-new]').onclick = () => soForm();
+    el.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => soDetail(tr.dataset.k));
+  }});
+const soShort = o => o.lines.map(l => ({...l, need: l.qty - (l.fulfilled || 0), have: SY.qty(l.itemId, o.locId)})).filter(l => l.need > l.have);
+const stockBadge = o => { const s = soShort(o); return s.length ? UI.badge(`${s.length} short`, 'warn') : UI.badge('Ready to fulfill', 'ok'); };
+
+const soForm = (pref = {}) => {
+  const lines = pref.lines || [{itemId: '', qty: 1}];
+  const m = UI.modal({title: 'New sales order', wide: true, body: `<div class="stack">
+    <div class="fields"><div><label for="so-c">Customer</label><select id="so-c"><option value="">Choose…</option>${Object.values(S.customers).map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+      <div><label for="so-l">Fulfill from</label><select id="so-l">${UI.locOptions('STR', l => l.sellable)}</select></div>
+      <div><label for="so-d">Due date</label><input id="so-d" type="date" value="${U.addDays(U.today(), 7)}"></div></div>
+    <div><label>Items</label><div data-lines class="stack"></div><button class="btn sm" data-add style="margin-top:8px">${UI.icon('plus')} Add line</button> <button class="btn sm scanbtn" data-scan>${UI.icon('scan')} Scan item</button></div>
+    <div><label for="so-n">Notes</label><input id="so-n" placeholder="e.g. Groomsmen gifts"></div><div data-sum class="note"></div></div>`,
+    foot: `<button class="btn" data-x>Cancel</button><button class="btn pri" data-save>Place order</button>`});
+  const draw = () => {
+    m.$('[data-lines]').innerHTML = lines.map((l, i) => `<div class="row"><select data-i="${i}" style="flex:3">${'<option value="">Item…</option>' + UI.itemOptions(it => it.type !== 'component', l.itemId)}</select>
+      <input data-q="${i}" type="number" min="1" value="${l.qty}" style="flex:1;max-width:110px"><button class="btn sm ghost" data-rm="${i}" aria-label="Remove">✕</button></div>`).join('');
+    m.$$('[data-i]').forEach(s => s.onchange = () => { lines[s.dataset.i].itemId = s.value; sum(); });
+    m.$$('[data-q]').forEach(s => s.oninput = () => { lines[s.dataset.q].qty = +s.value; sum(); });
+    m.$$('[data-rm]').forEach(b => b.onclick = () => { lines.splice(b.dataset.rm, 1); draw(); });
+    sum();
+  };
+  const sum = () => {
+    const loc = m.$('#so-l').value;
+    const ok = lines.filter(l => l.itemId && l.qty > 0);
+    m.$('[data-sum]').innerHTML = ok.length ? `Order value <b>${U.money(U.sum(ok, l => l.qty * SY.item(l.itemId).price))}</b> · ` + ok.map(l => { const a = C.availability(l.itemId), h = SY.qty(l.itemId, loc); return h >= l.qty ? `${esc(SY.item(l.itemId).name)}: in stock` : `${esc(SY.item(l.itemId).name)}: ${h} on hand, est. available ${U.fmtShort(a.eta || U.addDays(U.today(), C.leadTime(SY.item(l.itemId))))}`; }).join(' · ') : 'Add items to see value and availability.';
+  };
+  m.$('#so-l').onchange = sum;
+  m.$('[data-add]').onclick = () => { lines.push({itemId: '', qty: 1}); draw(); };
+  m.$('[data-scan]').onclick = () => UI.scan({onCode: it => { const e = lines.find(l => l.itemId === it.id); if (e) e.qty++; else { const blank = lines.find(l => !l.itemId); if (blank) blank.itemId = it.id; else lines.push({itemId: it.id, qty: 1}); } draw(); }});
+  m.$('[data-x]').onclick = m.close;
+  m.$('[data-save]').onclick = e => UI.run(e.currentTarget, async () => {
+    const r = await O.createSO({customerId: m.$('#so-c').value, locId: m.$('#so-l').value, dueDate: m.$('#so-d').value, notes: m.$('#so-n').value, lines: lines.filter(l => l.itemId).map(l => ({itemId: l.itemId, qty: l.qty}))});
+    m.close(); return r;
+  }, r => `SO-${r.number} placed`);
+  draw();
+};
+
+const soDetail = id => {
+  const o = S.salesOrders[id]; if (!o) return;
+  const short = soShort(o);
+  const m = UI.modal({title: `SO-${o.number} · ${esc(S.customers[o.customerId]?.name || '')}`, wide: true, body: `<div class="stack">
+    <div class="row">${UI.status(o.status)} ${UI.badge(o.channel)} <span class="muted small">Due ${U.fmtDate(o.dueDate)} · from ${esc(SY.loc(o.locId)?.name)} · created ${U.fmtTime(o.createdAt)} by ${esc(o.createdBy)}</span></div>
+    ${o.notes ? `<div class="note">${esc(o.notes)}</div>` : ''}
+    ${UI.table([{h: 'Item', f: l => esc(SY.item(l.itemId)?.name)}, {h: 'Qty', n: 1, f: l => l.qty}, {h: 'Price', n: 1, f: l => U.money(l.price)}, {h: 'Line', n: 1, f: l => U.money(l.qty * l.price)},
+      {h: `On hand @ ${esc(SY.loc(o.locId)?.short)}`, n: 1, f: l => SY.qty(l.itemId, o.locId)},
+      {h: 'Availability', f: l => { if (o.status !== 'Order Placed') return `${l.fulfilled || 0} fulfilled`; const need = l.qty - (l.fulfilled || 0), h = SY.qty(l.itemId, o.locId); if (h >= need) return UI.badge('Ready', 'ok'); const a = C.availability(l.itemId), elsewhere = C.sellableOnHand(l.itemId) - h; return `${UI.badge(`Backordered ${need - h}`, 'warn')}<div class="small muted">${elsewhere > 0 ? `${elsewhere} at other locations — transfer · ` : ''}est. ${U.fmtShort(a.eta || U.addDays(U.today(), C.leadTime(SY.item(l.itemId))))}${a.source ? ' via ' + esc(a.source) : ''}</div>`; }}], o.lines)}
+    <div><h3>Status history</h3>${(o.history || []).map(h => `<div class="small">${UI.status(h.status)} ${U.fmtTime(h.at)} · ${esc(h.by)}</div>`).join('')}</div></div>`,
+    foot: o.status === 'Order Placed' ? `<button class="btn danger" data-cx>Cancel order</button>${short.filter(s => SY.item(s.itemId).bom).length ? '<button class="btn" data-make>Create production orders for shortages</button>' : ''}<button class="btn pri" data-ful ${short.length ? 'disabled title="Not enough stock at this location"' : ''}>Fulfill order</button>`
+      : o.status === 'Fulfilled' ? `<button class="btn pri" data-close>Close order</button>` : ''});
+  m.$('[data-cx]') && (m.$('[data-cx]').onclick = async e => { if (await UI.confirm('Cancel order?', `SO-${o.number} will be cancelled and removed from MRP demand.`, 'Cancel order')) UI.run(null, () => O.setSOStatus(id, 'Cancelled'), 'Order cancelled').then(m.close); });
+  m.$('[data-ful]') && (m.$('[data-ful]').onclick = e => UI.run(e.currentTarget, async () => { const r = await O.fulfillSO(id); m.close(); UI.receipt(r); }));
+  m.$('[data-close]') && (m.$('[data-close]').onclick = e => UI.run(e.currentTarget, async () => { await O.setSOStatus(id, 'Closed'); m.close(); }, 'Order closed'));
+  m.$('[data-make]') && (m.$('[data-make]').onclick = e => UI.run(e.currentTarget, async () => { for (const s of short.filter(s => SY.item(s.itemId).bom)) await O.createWO({itemId: s.itemId, qty: s.need - s.have, dueDate: U.addDays(o.dueDate, -1), notes: 'For SO-' + o.number}); m.close(); }, 'Production orders created — see Production'));
+};
+UI.soForm = soForm;
+
+/* ================= RETURNS & EXCHANGES ================= */
+const REASONS = [['Quality – won’t stay lit / tunneling', 1], ['Quality – cracked or chipped jar', 1], ['Quality – weak scent throw', 1], ['Quality – soot / smoke', 1], ['Wrong item', 0], ['Unwanted gift', 0], ['Changed mind', 0]];
+UI.REASONS = REASONS;
+const rs = () => UI.vs('ret', {mode: 'return', orig: '', loc: 'STR', lines: [], ex: [], pay: 'Card'});
+UI.register('returns', {title: 'Returns & Exchanges', sub: 'Returned items go back into inventory (or scrap) · revenue and cost are reversed', icon: 'returns',
+  onScan: it => { const st = rs(); UI.go('returns'); const l = st.lines.find(x => x.itemId === it.id); if (l) l.qty++; else st.lines.push({itemId: it.id, qty: 1, reason: REASONS[0][0], disp: 'studio'}); UI.render(true); },
+  render() {
+    const st = rs(), orig = st.orig ? S.sales[st.orig] : null;
+    const recent = Object.entries(S.sales).filter(([, s]) => s.type === 'sale').sort((a, b) => (a[1].at > b[1].at ? -1 : 1)).slice(0, 40);
+    const rets = Object.entries(S.sales).filter(([, s]) => s.type !== 'sale').sort((a, b) => (a[1].at > b[1].at ? -1 : 1));
+    const rate = +SY.settings().taxRate || 0;
+    const retVal = U.sum(st.lines, l => l.qty * unitRev(l, orig)), exVal = U.sum(st.ex, l => l.qty * SY.item(l.itemId).price), net = exVal - retVal;
+    const qret = rets.flatMap(([, s]) => s.lines.filter(l => l.qty < 0));
+    return `<div class="grid g-side"><div class="card">
+      <div class="card-h"><div class="seg">${[['return', 'Return'], ['exchange', 'Exchange']].map(([k, l]) => `<button data-mode="${k}" class="${st.mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <button class="btn sm scanbtn" data-scanret>${UI.icon('scan')} Scan returned item</button></div>
+      <div class="fields"><div><label for="r-orig">Original receipt (optional)</label><select id="r-orig"><option value="">No receipt — use current price</option>${recent.map(([id, s]) => `<option value="${id}" ${id === st.orig ? 'selected' : ''}>#${s.number} · ${U.fmtTime(s.at)} · ${U.money(s.total)}</option>`).join('')}</select></div>
+        <div><label for="r-loc">Returned at</label><select id="r-loc">${UI.locOptions(st.loc, l => l.sellable)}</select></div></div>
+      ${orig ? `<div class="small muted" style="margin:8px 0">Receipt #${orig.number}: ${orig.lines.map(l => `<button class="btn sm" data-pick="${l.itemId}">${l.qty}× ${esc(l.name)}</button>`).join(' ')}</div>` : ''}
+      <h3 style="margin-top:14px">Items coming back</h3>
+      ${st.lines.length ? st.lines.map((l, i) => `<div class="card flat" style="padding:10px;margin-bottom:8px"><div class="row between"><b>${esc(SY.item(l.itemId).name)}</b><span>${U.money(unitRev(l, orig))} ea</span></div>
+        <div class="fields" style="margin-top:6px"><div><label>Qty</label><input data-rq="${i}" type="number" min="1" value="${l.qty}"></div>
+        <div><label>Reason code</label><select data-rr="${i}">${REASONS.map(([r]) => `<option ${r === l.reason ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></div>
+        <div><label>Disposition</label><select data-rd="${i}"><option value="restock" ${l.disp === 'restock' ? 'selected' : ''}>Restock here (sellable)</option><option value="studio" ${l.disp === 'studio' ? 'selected' : ''}>To Pour Studio – quality inspection</option><option value="scrap" ${l.disp === 'scrap' ? 'selected' : ''}>Scrap (write off)</option></select></div></div>
+        <button class="btn sm ghost danger" data-rrm="${i}">Remove</button></div>`).join('') : '<div class="empty">Scan the returned item or pick it from the receipt.</div>'}
+      <div class="row"><select id="r-add" style="flex:1"><option value="">Add returned item…</option>${UI.itemOptions(i => i.type !== 'component')}</select></div>
+      ${st.mode === 'exchange' ? `<h3 style="margin-top:16px">Replacement items</h3>
+        ${st.ex.map((l, i) => `<div class="row" style="margin-bottom:6px"><b style="flex:1">${esc(SY.item(l.itemId).name)}</b><span class="muted small">${SY.qty(l.itemId, st.loc)} in stock</span><input data-eq="${i}" type="number" min="1" value="${l.qty}" style="width:90px"><span>${U.money(SY.item(l.itemId).price)}</span><button class="btn sm ghost" data-erm="${i}">✕</button></div>`).join('')}
+        <select id="r-exadd"><option value="">Add replacement item…</option>${UI.itemOptions(i => i.type !== 'component')}</select>` : ''}
+      <div class="totals" style="margin-top:14px"><div><span>Credit for returned items</span><span>${U.money(retVal)}</span></div>${st.mode === 'exchange' ? `<div><span>Replacement items</span><span>${U.money(exVal)}</span></div>` : ''}
+        <div><span>Tax</span><span>${U.money(net * rate)}</span></div><div class="grand"><span>${net * (1 + rate) < 0 ? 'Refund to customer' : 'Customer pays'}</span><span>${U.money(Math.abs(net * (1 + rate)))}</span></div></div>
+      <div class="row end" style="margin-top:12px"><button class="btn" data-rclear>Clear</button><button class="btn pri" data-rgo ${st.lines.length ? '' : 'disabled'}>Process ${st.mode}</button></div>
+    </div>
+    <div class="stack">${UI.kpi('Quality-related returns', `${U.num(U.sum(qret.filter(l => l.quality || /Quality/.test(l.reason)), l => -l.qty))} units`, `of ${U.num(U.sum(qret, l => -l.qty))} returned units · ${U.money(U.sum(qret, l => l.writeoff || 0))} written off`)}
+      <div class="card"><h3>Recent returns & exchanges</h3>${rets.length ? rets.slice(0, 12).map(([id, s]) => `<div class="small" style="padding:7px 0;border-bottom:1px dashed var(--line)"><b>${s.type === 'exchange' ? 'Exchange' : 'Return'} #${s.number}</b> · ${U.fmtTime(s.at)} · ${U.money(s.total)}<br>${s.lines.map(l => `${l.qty}× ${esc(l.name)}${l.reason ? ` — <i>${esc(l.reason)}</i> (${l.disposition === 'scrap' ? 'scrapped' : 'to ' + (SY.loc(l.restockLoc)?.short || 'stock')})` : ''}`).join('<br>')}</div>`).join('') : '<div class="empty">No returns yet.</div>'}</div></div></div>`;
+  },
+  after(el) {
+    const st = rs(), r = () => { UI.pending = false; UI.render(true); };
+    el.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { st.mode = b.dataset.mode; r(); });
+    el.querySelector('#r-orig').onchange = e => { st.orig = e.target.value; const o = S.sales[st.orig]; if (o) { st.loc = o.locId; st.lines = []; } r(); };
+    el.querySelector('#r-loc').onchange = e => { st.loc = e.target.value; r(); };
+    el.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { if (!st.lines.find(l => l.itemId === b.dataset.pick)) st.lines.push({itemId: b.dataset.pick, qty: 1, reason: REASONS[0][0], disp: 'studio'}); r(); });
+    el.querySelector('#r-add').onchange = e => { if (e.target.value) st.lines.push({itemId: e.target.value, qty: 1, reason: REASONS[0][0], disp: 'studio'}); r(); };
+    el.querySelector('#r-exadd') && (el.querySelector('#r-exadd').onchange = e => { if (e.target.value) st.ex.push({itemId: e.target.value, qty: 1}); r(); });
+    el.querySelectorAll('[data-rq]').forEach(i => i.onchange = () => { st.lines[i.dataset.rq].qty = Math.max(1, +i.value); r(); });
+    el.querySelectorAll('[data-rr]').forEach(i => i.onchange = () => { st.lines[i.dataset.rr].reason = i.value; const q = REASONS.find(x => x[0] === i.value)?.[1]; st.lines[i.dataset.rr].disp = q ? 'studio' : 'restock'; r(); });
+    el.querySelectorAll('[data-rd]').forEach(i => i.onchange = () => { st.lines[i.dataset.rd].disp = i.value; });
+    el.querySelectorAll('[data-rrm]').forEach(b => b.onclick = () => { st.lines.splice(b.dataset.rrm, 1); r(); });
+    el.querySelectorAll('[data-eq]').forEach(i => i.onchange = () => { st.ex[i.dataset.eq].qty = Math.max(1, +i.value); r(); });
+    el.querySelectorAll('[data-erm]').forEach(b => b.onclick = () => { st.ex.splice(b.dataset.erm, 1); r(); });
+    el.querySelector('[data-scanret]').onclick = () => UI.scan({title: 'Scan returned item', onCode: it => UI.views.returns.onScan(it)});
+    el.querySelector('[data-rclear]').onclick = () => { Object.assign(st, {orig: '', lines: [], ex: []}); r(); };
+    el.querySelector('[data-rgo]').onclick = e => UI.run(e.currentTarget, async () => {
+      const orig = st.orig ? S.sales[st.orig] : null;
+      if (orig) for (const l of st.lines) { const ol = orig.lines.find(x => x.itemId === l.itemId); if (!ol) throw Object.assign(new Error(`${SY.item(l.itemId).name} is not on receipt #${orig.number}.`), {user: true}); if (l.qty > ol.qty) throw Object.assign(new Error(`Receipt #${orig.number} only has ${ol.qty} of ${SY.item(l.itemId).name}.`), {user: true}); }
+      const res = await O.returnOrExchange({origId: st.orig || null, locId: st.loc, returns: st.lines.map(l => ({itemId: l.itemId, qty: l.qty, price: SY.item(l.itemId).price, reason: l.reason, quality: !!REASONS.find(x => x[0] === l.reason)?.[1], disposition: l.disp === 'scrap' ? 'scrap' : 'restock', restockLoc: l.disp === 'studio' ? 'STU' : st.loc})), exchange: st.mode === 'exchange' ? st.ex : []});
+      Object.assign(st, {orig: '', lines: [], ex: []}); r(); UI.receipt(res);
+    });
+  }});
+const unitRev = (l, orig) => { const ol = orig?.lines.find(x => x.itemId === l.itemId); return ol ? ol.revenue / ol.qty : SY.item(l.itemId).price; };
+}

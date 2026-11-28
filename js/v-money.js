@@ -1,0 +1,128 @@
+/* Smell Yeah! ERP — Financials, Reports, Setup, About */
+{
+const SY = window.SY, U = SY.U, S = SY.state, UI = SY.UI, C = SY.C, O = SY.O, esc = U.esc;
+
+const histStart = () => Object.values(S.history).flatMap(m => Object.keys(m.days || {})).sort()[0] || U.addDays(U.today(), -180);
+const ranges = () => { const t = U.today(); return [['mtd', 'This month', t.slice(0, 8) + '01', t], ['30', 'Last 30 days', U.addDays(t, -29), t], ['90', 'Last 90 days', U.addDays(t, -89), t], ['all', 'All history', histStart(), t]]; };
+const rangeBar = (st, k) => `<div class="seg">${ranges().map(([id, l]) => `<button data-rg="${id}" class="${st.rg === id ? 'on' : ''}">${l}</button>`).join('')}</div>
+  <div><label for="${k}-f">From</label><input id="${k}-f" type="date" value="${st.from}"></div><div><label for="${k}-t">To</label><input id="${k}-t" type="date" value="${st.to}"></div>`;
+const bindRange = (el, st, k) => {
+  el.querySelectorAll('[data-rg]').forEach(b => b.onclick = () => { const r = ranges().find(x => x[0] === b.dataset.rg); st.rg = r[0]; st.from = r[2]; st.to = r[3]; UI.render(true); });
+  [k + '-f', k + '-t'].forEach(id => el.querySelector('#' + id).onchange = () => { st.rg = ''; st.from = el.querySelector('#' + k + '-f').value; st.to = el.querySelector('#' + k + '-t').value; UI.pending = false; UI.render(true); });
+};
+
+/* ================= FINANCIALS ================= */
+const fs = () => UI.vs('fin', () => ({rg: '30', from: U.addDays(U.today(), -29), to: U.today(), tab: 'pnl'}));
+UI.register('finance', {title: 'Financials', sub: 'Profit & loss, inventory valuation (weighted average cost) and turnover — live from every transaction', icon: 'fin',
+  render() {
+    const st = fs(), p = C.pnl(st.from, st.to), val = C.valuation(), tv = C.turnover(90);
+    const line = (l, v, cls = '', pct = '') => `<tr class="${cls}"><td>${l}</td><td class="n">${U.money(v)}</td><td class="n muted">${pct}</td></tr>`;
+    const pnl = `<div class="tw"><table><thead><tr><th>Profit & loss · ${U.fmtDate(st.from)} – ${U.fmtDate(st.to)} (${p.days} days)</th><th class="n">Amount</th><th class="n">% of net sales</th></tr></thead><tbody>
+      ${line('Gross sales', p.gross)}${line('Less: discounts', -p.disc)}${line('Less: returns & allowances', -p.ret)}${line('<b>Net sales</b>', p.netSales, 'tot', '100%')}
+      ${line('Cost of goods sold (weighted average cost)', -p.cogs, '', U.pct(p.cogs / p.netSales))}${line('<b>Gross profit</b>', p.gp, 'tot', U.pct(p.gm))}
+      ${line('Inventory write-offs (cycle counts, damage, scrapped returns)', -p.writeoffs, '', U.pct(p.writeoffs / p.netSales))}
+      ${p.opexLines.map(([k, v]) => line('Operating expense — ' + esc(k), -v, '', U.pct(v / p.netSales))).join('')}
+      ${line('<b>Net operating income</b>', p.noi, 'tot', U.pct(p.noi / p.netSales))}
+      <tr><td class="muted">Sales tax collected (owed to Utah — a liability, not revenue)</td><td class="n muted">${U.money(p.tax)}</td><td></td></tr></tbody></table></div>`;
+    const valT = `<div class="grid g3" style="margin-bottom:14px">${SY.locList().map(l => UI.kpi(esc(l.name), U.money(val.byLoc[l.id], 0), U.pct(val.byLoc[l.id] / val.total) + ' of total')).join('')}</div>
+      ${UI.table([{h: 'Item', f: r => esc(r.it.name)}, {h: 'Type', f: r => UI.badge(r.it.type)}, ...SY.locList().map(l => ({h: esc(l.short), n: 1, f: r => UI.qtyFmt(r.byLoc[l.id], r.it)})), {h: 'Total qty', n: 1, f: r => UI.qtyFmt(r.qty, r.it)}, {h: 'Wtd avg cost', n: 1, f: r => U.money(r.cost, r.cost < 1 ? 3 : 2)}, {h: 'Value', n: 1, f: r => `<b>${U.money(r.value)}</b>`}],
+        val.rows.sort((a, b) => b.value - a.value), {foot: `<td colspan="${3 + SY.locList().length}">Total inventory value</td><td></td><td class="n">${U.money(val.total)}</td>`})}`;
+    const turnT = `<div class="formula">Inventory turnover = annualized COGS ÷ average inventory = (${U.money(tv.cogs, 0)} × 365/${tv.days}) ÷ ((${U.money(tv.begin, 0)} begin + ${U.money(tv.end, 0)} now) ÷ 2) = <b>${tv.turns.toFixed(2)}× per year</b> · days inventory on hand = 365 ÷ turns = <b>${Math.round(tv.dio)} days</b><br>
+      Beginning value is rolled back through the inventory ledger: today’s value − net value of every logged movement in the window (${U.money(tv.received, 0)}). Prior-POS history has no ledger, so for that period the system uses today’s value.</div>
+      <h3 style="margin-top:14px">By item (annualized usage at cost ÷ current value)</h3>${UI.table([{h: 'Item', f: r => esc(r.it.name)}, {h: 'Value on hand', n: 1, f: r => U.money(r.value)}, {h: 'Annual usage at cost', n: 1, f: r => U.money(r.annualCogs, 0)}, {h: 'Turns / yr', n: 1, f: r => `<b>${r.turns.toFixed(1)}</b>`}, {h: 'Days on hand', n: 1, f: r => isFinite(r.dos) ? Math.round(r.dos) : '∞'}, {h: '', f: r => r.turns < 3 ? UI.badge('Slow', 'warn') : r.turns > 15 ? UI.badge('Fast', 'ok') : ''}], tv.byItem.filter(r => r.value > 0).sort((a, b) => a.turns - b.turns))}`;
+    return `<div class="grid g4" style="margin-bottom:14px">${UI.kpi('Net sales', U.money(p.netSales, 0), `${U.num(p.units)} units`, 'accent')}${UI.kpi('Gross margin', U.pct(p.gm), `Gross profit ${U.money(p.gp, 0)}`)}${UI.kpi('Net operating income', U.money(p.noi, 0), U.pct(p.noi / p.netSales) + ' of sales')}${UI.kpi('Inventory turnover', tv.turns.toFixed(1) + '×', `${Math.round(tv.dio)} days on hand · value ${U.money(val.total, 0)}`)}</div>
+      <div class="tabs">${[['pnl', 'Profit & loss'], ['val', 'Inventory valuation'], ['turn', 'Inventory turnover']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${st.tab === 'pnl' ? `<div class="toolbar">${rangeBar(st, 'fn')}</div><div class="grid g-side">${pnl}<div class="card"><h3>Monthly results</h3><div class="fig lg"><canvas id="ch-pl"></canvas></div></div></div>` : st.tab === 'val' ? valT : turnT}`;
+  },
+  after(el) {
+    const st = fs();
+    el.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { st.tab = b.dataset.tab; UI.render(true); });
+    if (st.tab !== 'pnl') return;
+    bindRange(el, st, 'fn');
+    const months = []; let d = histStart().slice(0, 7) + '-01';
+    while (d <= U.today()) { const end = U.addDays(U.iso(new Date(U.parse(d).getFullYear(), U.parse(d).getMonth() + 1, 1)), -1); months.push([d, end > U.today() ? U.today() : end]); d = U.addDays(end, 1); }
+    const ps = months.map(([a, b]) => C.pnl(a, b));
+    UI.chart('ch-pl', {type: 'bar', data: {labels: months.map(([a]) => U.parse(a).toLocaleDateString('en-US', {month: 'short'})), datasets: [
+      {label: 'Net sales', data: ps.map(p => U.r2(p.netSales)), backgroundColor: UI.col.ember, borderRadius: 4}, {label: 'COGS', data: ps.map(p => U.r2(p.cogs)), backgroundColor: UI.col.sand, borderRadius: 4},
+      {type: 'line', label: 'Net operating income', data: ps.map(p => U.r2(p.noi)), borderColor: UI.col.espresso, backgroundColor: UI.col.espresso, tension: .3}]},
+      options: {scales: {y: {ticks: {callback: v => '$' + (Math.abs(v) >= 1000 ? v / 1000 + 'k' : v)}}}}});
+  }});
+
+/* ================= REPORTS ================= */
+const rs = () => UI.vs('rep2', () => ({rg: '90', from: U.addDays(U.today(), -89), to: U.today(), tab: 'sales', by: 'week'}));
+UI.register('reports', {title: 'Manager Reports', sub: 'Sales trends, top sellers, low stock, stock by location, supplier performance, returns', icon: 'rep2', nav: 'Reports',
+  render() {
+    const st = rs(), r = C.salesReport(st.from, st.to);
+    let body = '';
+    if (st.tab === 'sales') body = `<div class="toolbar">${rangeBar(st, 'rp')}<div class="seg">${[['day', 'By day'], ['week', 'By week']].map(([k, l]) => `<button data-by="${k}" class="${st.by === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="grid g3" style="margin-bottom:14px">${UI.kpi('Net sales', U.money(r.rev, 0), `${U.fmtShort(st.from)} – ${U.fmtShort(st.to)}`, 'accent')}${UI.kpi('Gross profit', U.money(r.rev - r.cogs, 0), U.pct((r.rev - r.cogs) / r.rev) + ' margin')}${UI.kpi('Avg per open day', U.money(r.rev / Math.max(1, r.days.filter(d => d.rev).length), 0), `${r.days.filter(d => d.rev).length} selling days`)}</div>
+      <div class="card"><div class="fig lg"><canvas id="ch-s"></canvas></div></div>
+      <div style="margin-top:14px">${UI.table(st.by === 'week' ? [{h: 'Week of', f: w => U.fmtDate(w.w)}, {h: 'Units', n: 1, f: w => U.num(w.units)}, {h: 'Net sales', n: 1, f: w => U.money(w.rev)}, {h: 'COGS', n: 1, f: w => U.money(w.cogs)}, {h: 'Gross profit', n: 1, f: w => U.money(w.rev - w.cogs)}] : [{h: 'Date', f: d => U.parse(d.d).toLocaleDateString('en-US', {weekday: 'short', month: 'short', day: 'numeric'})}, {h: 'Units', n: 1, f: d => U.num(d.units)}, {h: 'Net sales', n: 1, f: d => U.money(d.rev)}, {h: 'Gross profit', n: 1, f: d => U.money(d.rev - d.cogs)}],
+        (st.by === 'week' ? r.weeks : r.days).slice().reverse())}</div>`;
+    else if (st.tab === 'top') body = `<div class="toolbar">${rangeBar(st, 'rp')}</div>${UI.table([{h: '#', f: (x, i) => i + 1}, {h: 'Item', f: x => `<b>${esc(x.it.name)}</b>`}, {h: 'Units', n: 1, f: x => U.num(x.q)}, {h: 'Net sales', n: 1, f: x => U.money(x.rev)}, {h: 'Gross profit', n: 1, f: x => U.money(x.gp)}, {h: 'Margin', n: 1, f: x => U.pct(x.gp / x.rev)}, {h: 'Share', f: x => `<div class="bar" style="width:120px"><i style="width:${Math.round(100 * x.rev / r.top[0].rev)}%"></i></div>`}], r.top)}`;
+    else if (st.tab === 'low') { const low = C.lowStock(); body = `<p class="muted small">Items at or below their reorder point (inventory position ≤ ROP). Suggested quantity is EOQ-based; order-by is today because the reorder point has been reached.</p>` + UI.table([{h: 'Item', f: p => `<b>${esc(p.it.name)}</b>`}, {h: 'On hand', n: 1, f: p => U.num(p.onHand, 1)}, {h: 'Position', n: 1, f: p => U.num(p.ip, 1)}, {h: 'ROP', n: 1, f: p => U.num(p.rop, 1)}, {h: 'Suggested qty', n: 1, f: p => `<b>${U.num(p.suggest)}</b>`}, {h: 'Order by', f: p => U.fmtDate(p.orderBy)}, {h: 'Source', f: p => esc(S.suppliers[p.it.supplierId]?.name || 'Production')}, {h: 'Lead time', n: 1, f: p => p.L + ' d'}], low, {empty: 'Nothing is low.'})
+      + `<h3 style="margin-top:16px">Coming up next (next order dates)</h3>` + UI.table([{h: 'Item', f: p => esc(p.it.name)}, {h: 'Position', n: 1, f: p => U.num(p.ip, 1)}, {h: 'ROP', n: 1, f: p => U.num(p.rop, 1)}, {h: 'Projected order-by', f: p => U.fmtDate(p.orderBy)}], SY.itemsList().map(i => C.policy(i.id)).filter(p => !p.below && p.orderBy && p.orderBy <= U.addDays(U.today(), 21)).sort((a, b) => (a.orderBy > b.orderBy ? 1 : -1)), {empty: 'Nothing due in the next 3 weeks.'}); }
+    else if (st.tab === 'loc') { const val = C.valuation(); body = SY.locList().map(l => `<div class="card" style="margin-bottom:12px"><div class="card-h"><h3>${esc(l.name)}</h3><b>${U.money(val.byLoc[l.id])}</b></div>${UI.table([{h: 'Item', f: r => esc(r.it.name)}, {h: 'Qty', n: 1, f: r => UI.qtyFmt(r.byLoc[l.id], r.it)}, {h: 'Value', n: 1, f: r => U.money(r.byLoc[l.id] * r.cost)}], val.rows.filter(r => r.byLoc[l.id] > 0))}</div>`).join(''); }
+    else if (st.tab === 'sup') { const cs = Object.values(S.suppliers).map(s => C.scorecard(s.id)); body = `<div class="card" style="margin-bottom:14px"><h3>Average actual vs quoted lead time</h3><div class="fig"><canvas id="ch-sup"></canvas></div></div>` + UI.table([{h: 'Supplier', f: c => `<b>${esc(c.s.name)}</b>`}, {h: 'Quoted LT', n: 1, f: c => c.quoted + ' d'}, {h: 'Avg actual LT', n: 1, f: c => c.avgLT == null ? '—' : c.avgLT.toFixed(1) + ' d'}, {h: 'Variance', n: 1, f: c => c.avgLT == null ? '—' : `<b style="color:var(${c.avgLT - c.quoted > 1 ? '--bad' : '--ok'})">${(c.avgLT - c.quoted >= 0 ? '+' : '') + (c.avgLT - c.quoted).toFixed(1)} d</b>`}, {h: 'On-time', n: 1, f: c => U.pct(c.onTimeRate, 0)}, {h: 'Fill rate', n: 1, f: c => U.pct(c.fill)}, {h: 'Rating', n: 1, f: c => Math.round(c.score)}, {h: '', f: c => UI.status(c.verdict)}], cs); }
+    else if (st.tab === 'ret') { const lines = Object.values(S.sales).filter(s => s.type !== 'sale').flatMap(s => s.lines.filter(l => l.qty < 0)); const by = {}; lines.forEach(l => { const o = (by[l.reason] ||= {reason: l.reason, units: 0, value: 0, wo: 0}); o.units -= l.qty; o.value -= l.revenue; o.wo += l.writeoff || 0; }); body = UI.table([{h: 'Reason code', f: x => esc(x.reason)}, {h: 'Units', n: 1, f: x => x.units}, {h: 'Revenue reversed', n: 1, f: x => U.money(x.value)}, {h: 'Written off', n: 1, f: x => U.money(x.wo)}], Object.values(by).sort((a, b) => b.units - a.units), {empty: 'No returns recorded yet.'}); }
+    return `<div class="tabs">${[['sales', 'Sales by day / week'], ['top', 'Top sellers'], ['low', 'Low stock'], ['loc', 'Inventory by location'], ['sup', 'Supplier performance'], ['ret', 'Returns by reason']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
+  },
+  after(el) {
+    const st = rs();
+    el.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { st.tab = b.dataset.tab; UI.render(true); });
+    el.querySelectorAll('[data-by]').forEach(b => b.onclick = () => { st.by = b.dataset.by; UI.render(true); });
+    if (el.querySelector('#rp-f')) bindRange(el, st, 'rp');
+    if (st.tab === 'sales') { const r = C.salesReport(st.from, st.to), xs = st.by === 'week' ? r.weeks : r.days;
+      UI.chart('ch-s', {type: 'bar', data: {labels: xs.map(x => U.fmtShort(x.w || x.d)), datasets: [{label: 'Net sales', data: xs.map(x => U.r2(x.rev)), backgroundColor: UI.col.ember, borderRadius: 3}, {type: 'line', label: 'Gross profit', data: xs.map(x => U.r2(x.rev - x.cogs)), borderColor: UI.col.espresso, backgroundColor: UI.col.espresso, pointRadius: st.by === 'day' ? 0 : 3, tension: .3}]}, options: {scales: {x: {ticks: {maxTicksLimit: 12}}}}}); }
+    if (st.tab === 'sup') { const cs = Object.values(S.suppliers).map(s => C.scorecard(s.id));
+      UI.chart('ch-sup', {type: 'bar', data: {labels: cs.map(c => c.s.name.split(' ').slice(0, 2).join(' ')), datasets: [{label: 'Quoted', data: cs.map(c => c.quoted), backgroundColor: UI.col.sand, borderRadius: 4}, {label: 'Actual (avg)', data: cs.map(c => U.r2(c.avgLT || 0)), backgroundColor: UI.col.ember, borderRadius: 4}]}}); }
+  }});
+
+/* ================= SETUP ================= */
+UI.register('setup', {title: 'Settings', sub: 'Tax, costs, people and data · all values used in calculations are editable here', icon: 'set',
+  render() {
+    const set = SY.settings();
+    return `<div class="grid g2"><div class="card"><h2>Business settings</h2><div class="fields">
+        <div><label for="s-tax">Sales tax rate (%)</label><input id="s-tax" data-k="taxRate" data-pct type="number" step="0.01" value="${U.r2((set.taxRate || 0) * 100)}"></div>
+        <div><label for="s-pl">Production lead time (days)</label><input id="s-pl" data-k="productionLeadDays" type="number" value="${set.productionLeadDays || 2}"></div>
+        <div><label for="s-oc">Ordering cost ($ / order)</label><input id="s-oc" data-k="orderingCost" type="number" step="0.01" value="${set.orderingCost}"></div>
+        <div><label for="s-hc">Holding cost (% / yr)</label><input id="s-hc" data-k="holdingCostPct" data-pct type="number" step="0.1" value="${U.r2((set.holdingCostPct || 0) * 100)}"></div>
+        <div><label for="s-z">Service level z</label><input id="s-z" data-k="serviceZ" type="number" step="0.01" value="${set.serviceZ}"></div>
+        <div><label for="s-rp">Review period (days)</label><input id="s-rp" data-k="reviewPeriodDays" type="number" value="${set.reviewPeriodDays}"></div></div>
+        <h3 style="margin-top:16px">Monthly operating expenses</h3>${Object.entries(set.opex || {}).map(([k, v]) => `<div class="row" style="margin-bottom:6px"><span style="flex:1">${esc(k)}</span><input data-ox="${esc(k)}" type="number" value="${v}" style="width:130px"></div>`).join('')}</div>
+      <div class="card"><h2>Staff logins</h2>${UI.table([{h: 'Name', f: s => `<input data-sn="${s.id}" value="${esc(s.name)}">`}, {h: 'Role', f: s => `<input data-sr="${s.id}" value="${esc(s.role)}">`}, {h: 'PIN', f: s => `<input data-sp="${s.id}" value="${esc(s.pin)}" inputmode="numeric" style="width:90px">`}], Object.values(S.staff).sort((a, b) => a.id > b.id ? 1 : -1))}
+        <h2 style="margin-top:18px">Customers</h2>${UI.table([{h: 'Name', f: c => esc(c.name)}, {h: 'Email (login)', f: c => esc(c.email)}, {h: 'PIN', f: c => esc(c.pin)}, {h: 'City', f: c => esc(c.city)}], Object.values(S.customers))}
+        <button class="btn sm" data-addc style="margin-top:8px">${UI.icon('plus')} Add customer</button></div></div>
+      <div class="card" style="margin-top:14px"><h2>Demo data</h2><p class="muted">Reloads the starting data set (27 items, 5+ BOMs, 3 locations, 6 suppliers, 10 customers, ~6 months of sales, PO and production history). Dates shift so history always ends today. Use before the demo to start clean.</p>
+        <button class="btn danger" data-reset>Reset to starting data</button> <span data-prog class="small muted"></span></div>`;
+  },
+  after(el) {
+    el.querySelectorAll('[data-k]').forEach(i => i.onchange = () => UI.run(null, () => SY.update('config', 'settings', {[i.dataset.k]: i.hasAttribute('data-pct') ? +i.value / 100 : +i.value}), 'Saved'));
+    el.querySelectorAll('[data-ox]').forEach(i => i.onchange = () => UI.run(null, () => SY.update('config', 'settings', {opex: {...SY.settings().opex, [i.dataset.ox]: +i.value}}), 'Saved'));
+    [['sn', 'name'], ['sr', 'role'], ['sp', 'pin']].forEach(([a, k]) => el.querySelectorAll(`[data-${a}]`).forEach(i => i.onchange = () => UI.run(null, () => SY.update('staff', i.dataset[a], {[k]: i.value.trim()}), 'Saved')));
+    el.querySelector('[data-addc]').onclick = () => { const m = UI.modal({title: 'Add customer', body: `<div class="fields">${[['n', 'Name'], ['e', 'Email'], ['p', 'Phone'], ['c', 'City'], ['pin', '4-digit PIN']].map(([k, l]) => `<div><label for="c-${k}">${l}</label><input id="c-${k}"></div>`).join('')}</div>`, foot: '<button class="btn pri" data-go>Save</button>'});
+      m.$('[data-go]').onclick = e => UI.run(e.currentTarget, async () => { const id = 'CUS-' + (100 + Object.keys(S.customers).length + 1); await SY.set('customers', id, {id, name: m.$('#c-n').value, email: m.$('#c-e').value.trim().toLowerCase(), phone: m.$('#c-p').value, city: m.$('#c-c').value, pin: m.$('#c-pin').value || '0000', since: U.today()}); m.close(); }, 'Customer added'); };
+    el.querySelector('[data-reset]').onclick = async e => { if (!await UI.confirm('Reset all data?', 'Every sale, order, adjustment and setting goes back to the starting data set. This cannot be undone.', 'Reset')) return;
+      const p = el.querySelector('[data-prog]'); UI.run(e.target, () => SY.loadSeed((d, t, note) => p.textContent = note || `Loading ${d} / ${t}…`), 'Starting data loaded'); };
+  }});
+
+/* ================= ABOUT ================= */
+UI.register('about', {title: 'About this system', sub: 'How Smell Yeah! ERP was built and how its numbers are computed', icon: 'info',
+  render() {
+    const n = k => Object.keys(S[k]).length;
+    return `<div class="grid g2"><div class="card"><h2>Built with</h2><div class="stack">
+      <div><b>AI coding tool:</b> Claude (Anthropic) — Claude Opus 5.5 in the Claude app, used to design the data model, write all application code, generate the starting data, and test calculations.</div>
+      <div><b>Database:</b> Claude Artifacts shared database — a realtime document store. Every user’s screen subscribes to live changes, so a sale on one login updates inventory on every other login within seconds.</div>
+      <div><b>AI features:</b> Claude, called from inside the app, powers the demand forecast and the “Ask the ERP” assistant. It reads live data through tools the app provides.</div>
+      <div><b>Libraries:</b> Chart.js (charts), JsBarcode (EAN-13 label rendering), ZXing (reading barcodes from phone-camera photos).</div>
+      <div><b>Hosting:</b> published as a Claude artifact (web app) — opens on any laptop or phone browser.</div>
+      <div><b>Team:</b> ${Object.values(S.staff).map(s => esc(s.name) + ' (' + esc(s.role) + ')').join(', ')}.</div></div></div>
+    <div class="card"><h2>What’s in the database right now</h2>${UI.table([{h: 'Collection', f: x => x[0]}, {h: 'Records', n: 1, f: x => x[1]}], [['Items', n('items')], ['Stock records (item × location)', n('stock')], ['Locations', n('locations')], ['Suppliers', n('suppliers')], ['Customers', n('customers')], ['Sales history months (daily summaries)', n('history')], ['Live sales / returns', n('sales')], ['Sales orders', n('salesOrders')], ['Purchase orders', n('purchaseOrders')], ['Production orders', n('productionOrders')], ['Inventory movements', n('moves')]])}</div></div>
+    <div class="card" style="margin-top:14px"><h2>How the modules connect</h2><div class="formula" style="white-space:pre-wrap">Sale (POS or sales order) → finished candles leave a location → revenue + COGS at weighted average cost → P&L, turnover
+Usage history → average daily demand & variability → reorder point, safety stock, EOQ → purchase / production suggestions
+Confirmed sales orders × bill of materials → component requirements − on hand − open POs → MRP planned orders with order-by dates
+Purchase order sent → expected date = order date + quoted lead time → receipt raises stock & re-averages cost → supplier scorecard (on-time, lead time, fill, payables)
+Production order released → components issued per BOM → completed → candles received at rolled-up cost (scrap absorbed) → yield / scrap / cycle-time metrics
+Return / exchange → revenue & COGS reversed → item restocked, sent to studio quality inspection, or written off</div></div>`;
+  }});
+}
