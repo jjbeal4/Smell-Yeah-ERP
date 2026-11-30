@@ -50,6 +50,7 @@ UI.register('inventory', {title: 'Inventory', sub: 'On hand by item and location
   }});
 const stockStatus = i => {
   const p = C.policy(i.id), a = C.availability(i.id);
+  if (i.custom) return UI.badge('Poured to order', 'info');
   if (a.back > 0) return UI.badge(`Backordered ${a.back} · ${U.fmtShort(a.eta)}`, 'bad');
   if (p.onHand <= 0) return UI.badge('Out of stock', 'bad');
   if (p.below) return UI.badge('Below reorder pt', 'warn');
@@ -165,7 +166,7 @@ UI.register('barcodes', {title: 'Barcode Labels', sub: 'Every item carries an EA
   onScan: it => UI.itemCard(it),
   render() {
     return `<div class="note" style="margin-bottom:14px">Test any label: tap <b>Scan</b> (top right), take a photo of the printed code, and the item pops up. The printable sheet for the demo is in the team’s Google Doc; these on-screen labels scan too.</div>
-      <div class="labels">${SY.itemsList().map(i => `<div class="label">${UI.barcodeSVG(i.barcode)}<b>${esc(i.name)}</b><span class="small" style="color:#555">${i.sku} · ${U.money(i.price)}</span></div>`).join('')}</div>`;
+      <div class="labels">${SY.itemsList().map(i => `<div class="label">${i.image ? UI.thumb(i, 'thumb sm') : ''}${UI.barcodeSVG(i.barcode)}<b>${esc(i.name)}</b><span class="small" style="color:#555">${i.sku} · ${U.money(i.price)}</span></div>`).join('')}</div>`;
   }});
 
 /* ================= PRODUCTION ================= */
@@ -215,7 +216,7 @@ const prodReport = st => {
       {h: 'Reason', f: w => esc(w.scrapReason || '')}, {h: 'Yield', n: 1, f: w => U.pct(w.qtyGood / w.qtyStarted)}, {h: 'Start', f: w => U.fmtTime(w.startedAt)}, {h: 'Finish', f: w => U.fmtTime(w.finishedAt)}, {h: 'Hours', n: 1, f: w => U.hoursBetween(w.startedAt, w.finishedAt).toFixed(1)}, {h: 'Unit cost', n: 1, f: w => U.money(w.unitCost)}], r.done.slice(0, 200))}</div>`;
 };
 const woForm = (pref = {}) => {
-  const m = UI.modal({title: 'New production order', body: `<div class="stack"><div><label for="w-i">Candle to pour</label><select id="w-i">${UI.itemOptions(i => i.bom?.length, pref.itemId)}</select></div>
+  const m = UI.modal({title: 'New production order', body: `<div class="stack"><div><label for="w-i">Candle to pour</label><select id="w-i">${UI.itemOptions(i => i.bom?.length && !i.custom, pref.itemId)}</select></div>
     <div class="fields"><div><label for="w-q">Quantity</label><input id="w-q" type="number" min="1" value="${pref.qty || 48}"></div><div><label for="w-l">Location</label><select id="w-l">${UI.locOptions('STU')}</select></div>
     <div><label for="w-d">Due</label><input id="w-d" type="date" value="${U.addDays(U.today(), +SY.settings().productionLeadDays || 2)}"></div></div><div data-req></div></div>`,
     foot: `<button class="btn" data-x>Cancel</button><button class="btn pri" data-go>Create order</button>`});

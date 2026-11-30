@@ -53,7 +53,7 @@ UI.register('dashboard', {title: 'Dashboard', sub: 'Live snapshot of Smell Yeah!
       {label: 'Gross profit', data: r.weeks.map(w => U.r2(w.rev - w.cogs)), backgroundColor: UI.col.espresso, borderRadius: 4}]},
       options: {scales: {y: {ticks: {callback: v => '$' + (v >= 1000 ? v / 1000 + 'k' : v)}}, x: {ticks: {maxRotation: 0, autoSkip: true, maxTicksLimit: 9}}}}});
     const top = C.salesReport(U.addDays(t, -29), t).top.filter(x => x.it.type === 'finished').slice(0, 6);
-    UI.chart('ch-top', {type: 'bar', data: {labels: top.map(x => x.it.name.replace(' No.', '').replace(' · ', ' ')), datasets: [{label: 'Units', data: top.map(x => x.q), backgroundColor: top.map(x => UI.scentColor(x.it)), borderRadius: 4}]},
+    UI.chart('ch-top', {type: 'bar', data: {labels: top.map(x => x.it.name), datasets: [{label: 'Units', data: top.map(x => x.q), backgroundColor: top.map(x => UI.scentColor(x.it)), borderRadius: 4}]},
       options: {indexAxis: 'y', plugins: {legend: {display: false}}}});
   }});
 
@@ -67,14 +67,27 @@ UI.moveText = moveText;
 
 /* ================= POINT OF SALE ================= */
 const pos = () => UI.vs('pos', {cart: [], loc: 'STR', cust: '', disc: 0, pay: 'Card', q: '', cat: 'all'});
-const addToCart = (it, n = 1) => {
+const addToCart = (it, n = 1, blend = null) => {
   const st = pos();
   if (!['finished', 'resale'].includes(it.type)) { UI.toast(`${it.name} is a raw material — not sold at the register.`, 'bad'); return; }
-  const l = st.cart.find(x => x.itemId === it.id);
+  if (it.custom && !blend) { UI.blendPicker(b => addToCart(it, n, b)); return; }
+  const key = it.id + (blend ? ':' + blend.join('+') : '');
+  const l = st.cart.find(x => (x.itemId + (x.blend ? ':' + x.blend.join('+') : '')) === key);
+  if (it.custom) { if (l) l.qty += n; else st.cart.push({itemId: it.id, qty: n, price: it.price, discPct: 0, blend}); UI.render(true); return; }
   const have = SY.qty(it.id, st.loc), inCart = l ? l.qty : 0;
   if (inCart + n > have) { const a = C.availability(it.id); UI.toast(`Only ${have} ${it.name} at ${SY.loc(st.loc).short}.` + (a.eta ? ` Next available ${U.fmtShort(a.eta)}.` : ''), 'bad'); return; }
   if (l) l.qty += n; else st.cart.push({itemId: it.id, qty: n, price: it.price, discPct: 0});
   UI.render(true);
+};
+/* Customizable: pick two of the ten scents to blend */
+UI.blendPicker = (onPick, title = 'Build your blend') => {
+  const sc = O.scents();
+  const m = UI.modal({title, body: `<p class="muted" style="margin-top:0">Pick two scents. We pour the candle to order at the Pour Studio, half and half.</p>
+    <div class="fields"><div><label for="bl-a">Scent 1</label><select id="bl-a">${sc.map((s, i) => `<option value="${s.id}" ${i === 0 ? 'selected' : ''}>${esc(s.name)} — ${esc(s.scent)}</option>`).join('')}</select></div>
+    <div><label for="bl-b">Scent 2</label><select id="bl-b">${sc.map((s, i) => `<option value="${s.id}" ${i === 1 ? 'selected' : ''}>${esc(s.name)} — ${esc(s.scent)}</option>`).join('')}</select></div></div><div data-msg class="small" style="margin-top:8px"></div>`,
+    foot: `<button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Add custom candle</button>`});
+  m.$('[data-x]').onclick = m.close;
+  m.$('[data-ok]').onclick = () => { const a = m.$('#bl-a').value, b = m.$('#bl-b').value; if (a === b) { m.$('[data-msg]').innerHTML = UI.badge('Pick two different scents', 'bad'); return; } m.close(); onPick([a, b]); };
 };
 const cartTotals = () => {
   const st = pos(), rate = +SY.settings().taxRate || 0;
@@ -89,21 +102,21 @@ UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completin
   render() {
     const st = pos(), t = cartTotals();
     const sellables = SY.itemsList(i => i.type === 'finished' || i.type === 'resale')
-      .filter(i => st.cat === 'all' || (st.cat === 'c8' ? i.size === '8 oz' : st.cat === 'c16' ? i.size === '16 oz' : i.type === 'resale'))
+      .filter(i => st.cat === 'all' || (st.cat === 'candles' ? i.type === 'finished' : i.type === 'resale'))
       .filter(i => !st.q || (i.name + i.sku + i.barcode).toLowerCase().includes(st.q.toLowerCase()));
     return `<div class="pos">
       <div class="stack">
         <div class="row"><input id="pos-q" placeholder="Search items or type a barcode…" value="${esc(st.q)}" style="flex:1;min-width:200px">
           <button class="btn scanbtn" data-scanpos>${UI.icon('scan')} Scan to add</button></div>
-        <div class="seg">${[['all', 'All'], ['c8', '8 oz'], ['c16', '16 oz'], ['acc', 'Accessories']].map(([k, l]) => `<button data-cat="${k}" class="${st.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-        <div class="tiles">${sellables.map(i => { const q = SY.qty(i.id, st.loc); return `<button class="tile ${q <= 0 ? 'out' : ''}" data-add="${i.id}">
-          <span class="swatch" style="background:${UI.scentColor(i)}"></span><b>${esc(i.name)}</b><span class="q">${q} at ${SY.loc(st.loc)?.short}</span><span class="p">${U.money(i.price)}</span></button>`; }).join('') || '<div class="empty">No items match.</div>'}</div>
+        <div class="seg">${[['all', 'All'], ['candles', 'Candles'], ['acc', 'Accessories']].map(([k, l]) => `<button data-cat="${k}" class="${st.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="tiles">${sellables.map(i => { const q = SY.qty(i.id, st.loc); return `<button class="tile ${q <= 0 && !i.custom ? 'out' : ''}" data-add="${i.id}">
+          ${UI.thumb(i)}<b>${esc(i.name)}</b><span class="q">${i.custom ? 'Poured to order · pick 2 scents' : esc(i.scent ? i.scent + ' · ' : '') + q + ' at ' + SY.loc(st.loc)?.short}</span><span class="p">${U.money(i.price)}</span></button>`; }).join('') || '<div class="empty">No items match.</div>'}</div>
       </div>
       <div class="card" style="position:sticky;top:90px">
         <div class="fields" style="margin-bottom:6px">
           <div><label for="pos-loc">Register location</label><select id="pos-loc">${UI.locOptions(st.loc, l => l.sellable)}</select></div>
           <div><label for="pos-cust">Customer</label><select id="pos-cust">${UI.custOptions(st.cust)}</select></div></div>
-        <div>${st.cart.length ? st.cart.map((l, i) => { const it = SY.item(l.itemId); return `<div class="cart-line"><div><b>${esc(it.name)}</b><div class="small muted">${U.money(l.price)} ea
+        <div>${st.cart.length ? st.cart.map((l, i) => { const it = SY.item(l.itemId); return `<div class="cart-line"><div><b>${esc(it.custom ? O.customName(l.blend) : it.name)}</b><div class="small muted">${U.money(l.price)} ea
           · disc <input data-ld="${i}" value="${l.discPct || 0}" inputmode="decimal" style="width:52px;min-height:28px;padding:2px 6px;font-size:13px;display:inline-block"> %</div></div>
           <div class="qty"><button data-dec="${i}" aria-label="Less">−</button><span>${l.qty}</span><button data-inc="${i}" aria-label="More">+</button></div>
           <b class="nowrap">${U.money(l.qty * l.price * (1 - (l.discPct || 0) / 100))}</b></div>`; }).join('') : '<div class="empty">Scan or tap an item to start a sale.</div>'}</div>
@@ -122,7 +135,7 @@ UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completin
     el.querySelector('[data-scanpos]').onclick = () => UI.scan({title: 'Scan to add', keepOpen: true, hint: 'Keep scanning — each item is added to the cart. Close when done.', onCode: it => addToCart(it)});
     el.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { st.cat = b.dataset.cat; UI.render(true); });
     el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addToCart(SY.item(b.dataset.add)));
-    el.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => addToCart(SY.item(st.cart[b.dataset.inc].itemId)));
+    el.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { const l = st.cart[b.dataset.inc]; addToCart(SY.item(l.itemId), 1, l.blend || null); });
     el.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { const l = st.cart[b.dataset.dec]; l.qty--; if (l.qty <= 0) st.cart.splice(b.dataset.dec, 1); UI.render(true); });
     el.querySelectorAll('[data-ld]').forEach(i => i.onchange = () => { st.cart[i.dataset.ld].discPct = Math.min(100, Math.max(0, +i.value || 0)); UI.pending = false; UI.render(true); });
     el.querySelector('#pos-disc').onchange = e => { st.disc = Math.min(100, Math.max(0, +e.target.value || 0)); UI.pending = false; UI.render(true); };
@@ -159,7 +172,7 @@ UI.register('orders', {title: 'Sales Orders', sub: 'Order Placed → Fulfilled �
     return `<div class="toolbar"><div class="seg">${[['open', 'Open'], ['done', 'Fulfilled / closed'], ['cx', 'Cancelled'], ['all', 'All']].map(([k, l]) => `<button data-f="${k}" class="${st.f === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <span style="flex:1"></span><button class="btn pri" data-new>${UI.icon('plus')} New sales order</button></div>
       ${UI.table([{h: 'Order', f: o => `<b>SO-${o.number}</b>`}, {h: 'Customer', f: o => esc(S.customers[o.customerId]?.name || '—')}, {h: 'Channel', f: o => esc(o.channel)},
-        {h: 'Location', f: o => esc(SY.loc(o.locId)?.short)}, {h: 'Due', f: o => `<span class="nowrap">${U.fmtShort(o.dueDate)}</span>`}, {h: 'Items', f: o => o.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.name)}`).join('<br>')},
+        {h: 'Location', f: o => esc(SY.loc(o.locId)?.short)}, {h: 'Due', f: o => `<span class="nowrap">${U.fmtShort(o.dueDate)}</span>`}, {h: 'Items', f: o => o.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name)}`).join('<br>')},
         {h: 'Value', n: 1, f: o => U.money(U.sum(o.lines, l => l.qty * l.price))}, {h: 'Stock check', f: o => o.status === 'Order Placed' ? stockBadge(o) : ''}, {h: 'Status', f: o => UI.status(o.status)}],
         rows, {click: 1, key: o => o.id, empty: 'No orders in this view.'})}`;
   },
@@ -168,7 +181,7 @@ UI.register('orders', {title: 'Sales Orders', sub: 'Order Placed → Fulfilled �
     el.querySelector('[data-new]').onclick = () => soForm();
     el.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => soDetail(tr.dataset.k));
   }});
-const soShort = o => o.lines.map(l => ({...l, need: l.qty - (l.fulfilled || 0), have: SY.qty(l.itemId, o.locId)})).filter(l => l.need > l.have);
+const soShort = o => o.lines.filter(l => !SY.item(l.itemId)?.custom).map(l => ({...l, need: l.qty - (l.fulfilled || 0), have: SY.qty(l.itemId, o.locId)})).filter(l => l.need > l.have);
 const stockBadge = o => { const s = soShort(o); return s.length ? UI.badge(`${s.length} short`, 'warn') : UI.badge('Ready to fulfill', 'ok'); };
 
 const soForm = (pref = {}) => {
@@ -210,9 +223,9 @@ const soDetail = id => {
   const m = UI.modal({title: `SO-${o.number} · ${esc(S.customers[o.customerId]?.name || '')}`, wide: true, body: `<div class="stack">
     <div class="row">${UI.status(o.status)} ${UI.badge(o.channel)} <span class="muted small">Due ${U.fmtDate(o.dueDate)} · from ${esc(SY.loc(o.locId)?.name)} · created ${U.fmtTime(o.createdAt)} by ${esc(o.createdBy)}</span></div>
     ${o.notes ? `<div class="note">${esc(o.notes)}</div>` : ''}
-    ${UI.table([{h: 'Item', f: l => esc(SY.item(l.itemId)?.name)}, {h: 'Qty', n: 1, f: l => l.qty}, {h: 'Price', n: 1, f: l => U.money(l.price)}, {h: 'Line', n: 1, f: l => U.money(l.qty * l.price)},
+    ${UI.table([{h: 'Item', f: l => esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name)}, {h: 'Qty', n: 1, f: l => l.qty}, {h: 'Price', n: 1, f: l => U.money(l.price)}, {h: 'Line', n: 1, f: l => U.money(l.qty * l.price)},
       {h: `On hand @ ${esc(SY.loc(o.locId)?.short)}`, n: 1, f: l => SY.qty(l.itemId, o.locId)},
-      {h: 'Availability', f: l => { if (o.status !== 'Order Placed') return `${l.fulfilled || 0} fulfilled`; const need = l.qty - (l.fulfilled || 0), h = SY.qty(l.itemId, o.locId); if (h >= need) return UI.badge('Ready', 'ok'); const a = C.availability(l.itemId), elsewhere = C.sellableOnHand(l.itemId) - h; return `${UI.badge(`Backordered ${need - h}`, 'warn')}<div class="small muted">${elsewhere > 0 ? `${elsewhere} at other locations — transfer · ` : ''}est. ${U.fmtShort(a.eta || U.addDays(U.today(), C.leadTime(SY.item(l.itemId))))}${a.source ? ' via ' + esc(a.source) : ''}</div>`; }}], o.lines)}
+      {h: 'Availability', f: l => { if (o.status !== 'Order Placed') return `${l.fulfilled || 0} fulfilled`; if (SY.item(l.itemId)?.custom) return UI.badge('Poured to order', 'info'); const need = l.qty - (l.fulfilled || 0), h = SY.qty(l.itemId, o.locId); if (h >= need) return UI.badge('Ready', 'ok'); const a = C.availability(l.itemId), elsewhere = C.sellableOnHand(l.itemId) - h; return `${UI.badge(`Backordered ${need - h}`, 'warn')}<div class="small muted">${elsewhere > 0 ? `${elsewhere} at other locations — transfer · ` : ''}est. ${U.fmtShort(a.eta || U.addDays(U.today(), C.leadTime(SY.item(l.itemId))))}${a.source ? ' via ' + esc(a.source) : ''}</div>`; }}], o.lines)}
     <div><h3>Status history</h3>${(o.history || []).map(h => `<div class="small">${UI.status(h.status)} ${U.fmtTime(h.at)} · ${esc(h.by)}</div>`).join('')}</div></div>`,
     foot: o.status === 'Order Placed' ? `<button class="btn danger" data-cx>Cancel order</button>${short.filter(s => SY.item(s.itemId).bom).length ? '<button class="btn" data-make>Create production orders for shortages</button>' : ''}<button class="btn pri" data-ful ${short.length ? 'disabled title="Not enough stock at this location"' : ''}>Fulfill order</button>`
       : o.status === 'Fulfilled' ? `<button class="btn pri" data-close>Close order</button>` : ''});

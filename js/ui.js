@@ -35,6 +35,7 @@ UI.supOptions = (sel = '') => Object.values(S.suppliers).sort((a, b) => a.name.l
 UI.custOptions = (sel = '') => `<option value="">Walk-in customer</option>` + Object.values(S.customers).sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 UI.qtyFmt = (q, it) => U.num(q, it && it.uom !== 'ea' ? 1 : 0) + (it && it.uom !== 'ea' ? ' ' + it.uom : '');
 UI.scentColor = it => ({C1: '#8a5a2b', P2: '#3f6b4a', L3: '#5b3a29', S4: '#8c9a6a', A5: '#c4621d'}[(it?.id || '').split('-')[1]] || '#a08a74');
+UI.thumb = (it, cls = 'thumb') => it?.image ? `<img class="${cls}" src="${it.image}" alt="${esc(it.name)} candle" loading="lazy">` : `<span class="swatch" style="background:${UI.scentColor(it)}"></span>`;
 UI.vs = (k, def) => (UI.viewState[k] ??= (typeof def === 'function' ? def() : def));
 
 /* ---------- toast / modal / confirm ---------- */
@@ -46,9 +47,12 @@ UI.modal = ({title, body, foot = '', wide = false, onMount}) => {
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true"><div class="modal-h"><h2>${title}</h2><button class="x" aria-label="Close">×</button></div><div class="modal-b">${body}</div>${foot ? `<div class="modal-f">${foot}</div>` : ''}</div>`;
   document.body.append(bg);
-  const close = () => { bg.remove(); UI.modalOpen = Math.max(0, (UI.modalOpen || 1) - 1); if (UI.pending) UI.refresh(); };
+  let onKey;
+  const close = () => { document.removeEventListener('keydown', onKey); bg.remove(); UI.modalOpen = Math.max(0, (UI.modalOpen || 1) - 1); if (UI.pending) UI.refresh(); };
   UI.modalOpen = (UI.modalOpen || 0) + 1;
   bg.querySelector('.x').onclick = close;
+  onKey = e => { if (e.key === 'Escape' && bg === [...document.querySelectorAll('.modal-bg')].pop()) close(); };
+  document.addEventListener('keydown', onKey);
   bg.addEventListener('mousedown', e => { if (e.target === bg) close(); });
   const m = {el: bg.querySelector('.modal'), close, $: s => bg.querySelector(s), $$: s => [...bg.querySelectorAll(s)]};
   onMount?.(m);
@@ -228,7 +232,7 @@ const C_low = () => { try { return SY.C.lowStock().length; } catch { return 0; }
 /* quick item card (from scan anywhere) */
 UI.itemCard = it => {
   const a = SY.C.availability(it.id), p = SY.C.policy(it.id);
-  UI.modal({title: esc(it.name), body: `<div class="stack"><div class="row">${UI.badge(it.type)} ${UI.badge(it.sku)} <span class="muted small">Barcode ${it.barcode}</span></div>
+  UI.modal({title: esc(it.name), body: `<div class="stack">${it.image ? `<div class="row">${UI.thumb(it, 'thumb lg')}<div><b>${esc(it.scent || '')}</b><div class="muted small">${esc(it.size || '')} · ${U.money(it.price)}${it.custom ? ' · poured to order' : ''}</div></div></div>` : ''}<div class="row">${UI.badge(it.type)} ${UI.badge(it.sku)} <span class="muted small">Barcode ${it.barcode}</span></div>
     ${UI.table([{h: 'Location', f: l => esc(l.name)}, {h: 'On hand', n: 1, f: l => UI.qtyFmt(SY.qty(it.id, l.id), it)}], SY.locList())}
     <div class="grid g3">${UI.kpi('Avg cost', U.money(it.avgCost))}${UI.kpi('Price', U.money(it.price))}${UI.kpi('Reorder point', U.num(p.rop, 1))}</div>
     ${a.back ? `<div class="note">Backordered ${U.num(a.back)} · est. available ${U.fmtDate(a.eta)} (${a.source})</div>` : ''}</div>`});
