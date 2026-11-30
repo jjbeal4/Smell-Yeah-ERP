@@ -25,13 +25,20 @@ UI.register('inventory', {title: 'Inventory', sub: 'On hand by item and location
       body = `<p class="muted small">Backordered = open sales-order demand greater than sellable stock (Studio + Storefront). Estimated date available uses the earliest open production/purchase order, or the lead time when nothing is on order.</p>` +
         UI.table([{h: 'Item', f: x => `<b>${esc(x.i.name)}</b>`}, {h: 'Sellable on hand', n: 1, f: x => x.a.sellable}, {h: 'Committed to orders', n: 1, f: x => x.a.alloc}, {h: 'Backordered', n: 1, f: x => `<b style="color:var(--bad)">${x.a.back}</b>`},
           {h: 'Est. available', f: x => `<b>${U.fmtDate(x.a.eta)}</b>`}, {h: 'Based on', f: x => esc(x.a.source)}, {h: 'Waiting orders', f: x => Object.values(S.salesOrders).filter(o => o.status === 'Order Placed' && o.lines.some(l => l.itemId === x.i.id)).map(o => 'SO-' + o.number).join(', ')}], rows, {empty: 'Nothing is backordered right now.'});
+    } else if (st.tab === 'count') {
+      body = countTab();
+    } else if (st.tab === 'transfers') {
+      const trs = Object.entries(S.transfers).sort((a, b) => (a[1].at > b[1].at ? -1 : 1));
+      body = UI.table([{h: 'Transfer', f: ([id, t]) => `<b>${id}</b>`}, {h: 'When', f: ([, t]) => U.fmtTime(t.at)}, {h: 'From → To', f: ([, t]) => `${esc(SY.loc(t.from)?.short)} → ${esc(SY.loc(t.to)?.short)}`},
+        {h: 'Items', f: ([, t]) => t.lines.map(l => `${UI.qtyFmt(l.qty, SY.item(l.itemId))} ${esc(SY.item(l.itemId)?.name)}`).join('<br>')}, {h: 'Value moved', n: 1, f: ([, t]) => U.money(U.sum(t.lines, l => l.qty * (l.unitCost || 0)))}, {h: 'By', f: ([, t]) => esc(t.by)}, {h: 'Note', f: ([, t]) => esc(t.note || '')}],
+        trs, {click: 1, key: ([id]) => id, empty: 'No transfer documents yet. Click Transfer to move stock between locations.'});
     } else {
       const mv = Object.values(S.moves).filter(m => !st.q || (SY.item(m.itemId)?.name || '').toLowerCase().includes(st.q.toLowerCase())).sort((a, b) => (a.at > b.at ? -1 : 1)).slice(0, 200);
       body = UI.table([{h: 'When', f: m => `<span class="nowrap">${U.fmtTime(m.at)}</span>`}, {h: 'Type', f: m => UI.badge(m.type)}, {h: 'Item', f: m => esc(SY.item(m.itemId)?.name)}, {h: 'Location', f: m => esc(SY.loc(m.locId)?.short)},
         {h: 'Change', n: 1, f: m => `<b style="color:var(${m.delta >= 0 ? '--ok' : '--bad'})">${m.delta > 0 ? '+' : ''}${U.num(m.delta, 2).replace(/\.00$/, '')}</b>`}, {h: 'After', n: 1, f: m => U.num(m.after, 2).replace(/\.00$/, '')},
         {h: 'Reason / ref', f: m => esc([m.reason, m.ref, m.note].filter(Boolean).join(' · '))}, {h: 'By', f: m => esc(m.by)}], mv, {empty: 'No movements yet. Every sale, receipt, transfer, adjustment and production step is logged here.'});
     }
-    return `<div class="toolbar"><div class="seg">${[['loc', 'By location'], ['back', 'Backorders'], ['ledger', 'Movement ledger']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    return `<div class="toolbar"><div class="seg">${[['loc', 'By location'], ['back', 'Backorders'], ['count', 'Cycle counts'], ['transfers', 'Transfers'], ['ledger', 'Movement ledger']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div><input id="inv-q" placeholder="Search…" value="${esc(st.q)}"></div>
       ${st.tab === 'loc' ? `<div><select id="inv-t">${[['all', 'All types'], ['finished', 'Finished candles'], ['component', 'Components'], ['resale', 'Accessories']].map(([k, l]) => `<option value="${k}" ${st.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
       <span style="flex:1"></span><button class="btn scanbtn" data-scanrecv>${UI.icon('scan')} Scan to receive</button><button class="btn scanbtn" data-scanadj>${UI.icon('scan')} Scan to adjust</button>
@@ -46,8 +53,74 @@ UI.register('inventory', {title: 'Inventory', sub: 'On hand by item and location
     el.querySelector('[data-adj]').onclick = () => adjustForm();
     el.querySelector('[data-scanrecv]').onclick = () => UI.scan({title: 'Scan to receive', hint: 'Scan an item arriving from a supplier — we’ll find its open purchase order.', onCode: it => receiveScan(it)});
     el.querySelector('[data-scanadj]').onclick = () => UI.scan({title: 'Scan to adjust', hint: 'Scan the item you are counting or writing off.', onCode: it => adjustForm(it.id)});
-    el.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => UI.itemCard(SY.item(tr.dataset.k)));
+    el.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => st.tab === 'transfers' ? transferSlip(tr.dataset.k) : st.tab === 'count' ? countDetail(tr.dataset.k) : UI.itemCard(SY.item(tr.dataset.k)));
+    el.querySelector('[data-newcount]') && (el.querySelector('[data-newcount]').onclick = () => countSheet());
   }});
+
+/* ---------- cycle counts ---------- */
+const countTab = () => {
+  const a = C.countAccuracy(90);
+  const hist = Object.entries(S.counts).sort((x, y) => (x[1].at > y[1].at ? -1 : 1));
+  return `<div class="grid g4" style="margin-bottom:14px">${UI.kpi('Inventory accuracy (90 days)', a.accuracy == null ? '—' : U.pct(a.accuracy), `${a.matched} of ${a.lines} counted lines matched the system`, 'accent')}
+    ${UI.kpi('Cycle counts (90 days)', a.sessions, `${a.lines} item counts`)}${UI.kpi('Net count variance', U.money(a.netValue), `${U.money(a.absValue)} absolute`)}
+    <div class="card kpi"><div class="l">Last counted</div><div class="lastc">${SY.locList().map(l => `<div class="row between"><span>${esc(l.short)}</span><b>${a.lastByLoc[l.id] ? U.fmtShort(a.lastByLoc[l.id].slice(0, 10)) : '—'}</b></div>`).join('')}</div></div></div>
+    <div class="row" style="margin-bottom:12px"><button class="btn pri" data-newcount>${UI.icon('plus')} Start a cycle count</button><span class="muted small">Count a location’s shelves, post every difference with a reason code, and track accuracy over time.</span></div>
+    ${UI.table([{h: 'Count', f: ([id]) => `<b>${id}</b>`}, {h: 'When', f: ([, c]) => U.fmtTime(c.at)}, {h: 'Location', f: ([, c]) => esc(SY.loc(c.locId)?.name)}, {h: 'Counted by', f: ([, c]) => esc(c.by)},
+      {h: 'Items', n: 1, f: ([, c]) => c.items}, {h: 'Variances', n: 1, f: ([, c]) => c.variances}, {h: 'Accuracy', n: 1, f: ([, c]) => `<b style="color:var(${c.accuracy >= .95 ? '--ok' : c.accuracy >= .85 ? '--warn' : '--bad'})">${U.pct(c.accuracy, 0)}</b>`},
+      {h: 'Value impact', n: 1, f: ([, c]) => U.money(c.value)}, {h: '', f: ([, c]) => c.blind ? UI.badge('blind') : ''}], hist, {click: 1, key: ([id]) => id, empty: 'No counts yet.'})}`;
+};
+const countSheet = () => {
+  const st = {loc: 'STR', type: 'all', blind: true, vals: {}, reasons: {}};
+  const m = UI.modal({title: 'Cycle count', wide: true, body: `<div class="stack"><div class="fields"><div><label for="cc-l">Location</label><select id="cc-l">${UI.locOptions(st.loc)}</select></div>
+    <div><label for="cc-t">Items</label><select id="cc-t">${[['all', 'Everything stocked here'], ['finished', 'Candles'], ['component', 'Components'], ['resale', 'Accessories']].map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
+    <div><label style="margin-bottom:10px">Count style</label><label class="row" style="margin:0;color:var(--ink)"><input type="checkbox" id="cc-b" checked style="width:20px;min-height:20px"> Blind count (hide system quantities)</label></div></div>
+    <div class="note small">Count what’s physically on the shelf. Leave an item blank to skip it. Differences need a reason code and post as inventory adjustments.</div>
+    <div data-sheet></div><div data-sum class="note"></div></div>`,
+    foot: `<button class="btn" data-print>Print blank count sheet</button><button class="btn scanbtn" data-scan>${UI.icon('scan')} Scan to count</button><button class="btn pri" data-post>Post count</button>`});
+  const items = () => SY.itemsList(i => !i.custom && (st.type === 'all' || i.type === st.type)).filter(i => st.type !== 'all' || SY.qty(i.id, st.loc) > 0);
+  const draw = () => {
+    m.$('[data-sheet]').innerHTML = UI.table([{h: 'Item', f: i => `<b>${esc(i.name)}</b><div class="small muted">${i.sku}</div>`}, ...(st.blind ? [] : [{h: 'System', n: 1, f: i => UI.qtyFmt(SY.qty(i.id, st.loc), i)}]),
+      {h: 'Counted', f: i => `<input data-c="${i.id}" type="number" min="0" step="any" value="${st.vals[i.id] ?? ''}" style="width:110px" inputmode="decimal">`},
+      ...(st.blind ? [] : [{h: 'Variance', n: 1, f: i => `<span data-v="${i.id}"></span>`}]), {h: 'Reason', f: i => `<select data-r="${i.id}" style="min-width:190px">${UI.ADJ.map(r => `<option ${r === (st.reasons[i.id] || 'Cycle count correction') ? 'selected' : ''}>${r}</option>`).join('')}</select>`}], items());
+    m.$$('[data-c]').forEach(x => x.oninput = () => { st.vals[x.dataset.c] = x.value; sum(); });
+    m.$$('[data-r]').forEach(x => x.onchange = () => st.reasons[x.dataset.r] = x.value);
+    sum();
+  };
+  const sum = () => {
+    let n = 0, vars = 0, val = 0;
+    items().forEach(i => { const v = st.vals[i.id], el = m.$(`[data-v="${i.id}"]`); if (v === '' || v == null) { if (el) el.innerHTML = ''; return; }
+      n++; const d = +v - SY.qty(i.id, st.loc); if (Math.abs(d) > 1e-9) { vars++; val += d * i.avgCost; }
+      if (el) el.innerHTML = Math.abs(d) < 1e-9 ? UI.badge('match', 'ok') : `<b style="color:var(${d < 0 ? '--bad' : '--ok'})">${d > 0 ? '+' : ''}${U.num(d, 2).replace(/\.00$/, '')}</b> <span class="small muted">${U.money(d * i.avgCost)}</span>`; });
+    m.$('[data-sum]').innerHTML = st.blind ? `<b>${n}</b> of ${items().length} items counted · variances stay hidden until you post (blind count keeps counters honest)` : `<b>${n}</b> of ${items().length} items counted · <b>${vars}</b> variance${vars === 1 ? '' : 's'} · value impact <b>${U.money(val)}</b>${n ? ` · accuracy so far <b>${U.pct((n - vars) / n, 0)}</b>` : ''}`;
+  };
+  m.$('#cc-l').onchange = e => { st.loc = e.target.value; st.vals = {}; draw(); };
+  m.$('#cc-t').onchange = e => { st.type = e.target.value; draw(); };
+  m.$('#cc-b').onchange = e => { st.blind = e.target.checked; draw(); };
+  m.$('[data-scan]').onclick = () => UI.scan({title: 'Scan to count', keepOpen: true, hint: 'Each scan adds 1 to that item’s count.', onCode: it => { if (!items().some(i => i.id === it.id)) { st.type = 'all'; st.vals[it.id] = st.vals[it.id] ?? 0; } st.vals[it.id] = (+st.vals[it.id] || 0) + 1; draw(); }});
+  m.$('[data-print]').onclick = () => UI.print(`<h2>Cycle count sheet — ${esc(SY.loc(st.loc).name)}</h2><p>Date: <span class="blank"></span> &nbsp; Counted by: <span class="blank" style="min-width:200px"></span></p>` +
+    `<table><thead><tr><th>Item</th><th>SKU</th><th>Unit</th><th class="n">Counted</th><th>Notes</th></tr></thead><tbody>${items().map(i => `<tr><td>${esc(i.name)}</td><td>${i.sku}</td><td>${i.uom}</td><td style="width:90px"></td><td style="width:180px"></td></tr>`).join('')}</tbody></table>`, 'Cycle count sheet');
+  m.$('[data-post]').onclick = e => UI.run(e.currentTarget, async () => {
+    const lines = items().map(i => ({itemId: i.id, counted: st.vals[i.id], reason: st.reasons[i.id] || 'Cycle count correction'}));
+    const r = await O.postCount({locId: st.loc, lines, blind: st.blind}); m.close(); countDetail(r.id); return r;
+  }, r => `${r.id} posted — accuracy ${U.pct(r.accuracy, 0)}`);
+  draw();
+};
+const countDetail = id => {
+  const c = S.counts[id]; if (!c) return;
+  UI.modal({title: `${id} · ${esc(SY.loc(c.locId)?.name)}`, wide: true, body: `<div class="stack"><div class="grid g4">${UI.kpi('Accuracy', U.pct(c.accuracy, 0), `${c.items - c.variances} of ${c.items} matched`, 'accent')}${UI.kpi('Variances', c.variances)}${UI.kpi('Value impact', U.money(c.value))}${UI.kpi('Counted', U.fmtShort(c.at.slice(0, 10)), esc(c.by))}</div>
+    ${UI.table([{h: 'Item', f: l => esc(SY.item(l.itemId)?.name)}, {h: 'System', n: 1, f: l => UI.qtyFmt(l.system, SY.item(l.itemId))}, {h: 'Counted', n: 1, f: l => UI.qtyFmt(l.counted, SY.item(l.itemId))}, {h: 'Variance', n: 1, f: l => Math.abs(l.variance) < 1e-9 ? UI.badge('match', 'ok') : `<b style="color:var(${l.variance < 0 ? '--bad' : '--ok'})">${l.variance > 0 ? '+' : ''}${U.num(l.variance, 2)}</b>`}, {h: 'Value', n: 1, f: l => U.money(l.value)}, {h: 'Reason', f: l => esc(l.reason || '')}], c.lines)}</div>`});
+};
+
+/* ---------- transfer documents ---------- */
+const transferSlip = id => {
+  const t = S.transfers[id]; if (!t) return;
+  const body = `<div class="stack"><div class="row">${UI.badge(id, 'ember')} <b>${esc(SY.loc(t.from)?.name)} → ${esc(SY.loc(t.to)?.name)}</b> <span class="muted small">${U.fmtTime(t.at)} · by ${esc(t.by)}${t.note ? ' · ' + esc(t.note) : ''}</span></div>
+    ${UI.table([{h: 'Item', f: l => esc(SY.item(l.itemId)?.name)}, {h: 'SKU', f: l => l.itemId}, {h: 'Qty', n: 1, f: l => UI.qtyFmt(l.qty, SY.item(l.itemId))}, {h: 'Value', n: 1, f: l => U.money(l.qty * (l.unitCost || 0))}], t.lines, {foot: `<td colspan="3">Total value moved</td><td class="n">${U.money(U.sum(t.lines, l => l.qty * (l.unitCost || 0)))}</td>`})}</div>`;
+  const m = UI.modal({title: 'Transfer slip ' + id, body, foot: `<button class="btn pri" data-p>Print slip</button>`});
+  m.$('[data-p]').onclick = () => UI.print(`<h2>Transfer slip ${id}</h2><p><b>From:</b> ${esc(SY.loc(t.from)?.name)} &nbsp; <b>To:</b> ${esc(SY.loc(t.to)?.name)}<br><b>Date:</b> ${U.fmtTime(t.at)} &nbsp; <b>Prepared by:</b> ${esc(t.by)}${t.note ? '<br><b>Note:</b> ' + esc(t.note) : ''}</p>` +
+    `<table><thead><tr><th>Item</th><th>SKU</th><th class="n">Qty</th><th>Received ✓</th></tr></thead><tbody>${t.lines.map(l => `<tr><td>${esc(SY.item(l.itemId)?.name)}</td><td>${l.itemId}</td><td class="n">${UI.qtyFmt(l.qty, SY.item(l.itemId))}</td><td></td></tr>`).join('')}</tbody></table><p style="margin-top:30px">Received by: <span class="blank" style="min-width:220px"></span></p>`, 'Transfer slip ' + id);
+};
+UI.transferSlip = transferSlip;
 const stockStatus = i => {
   const p = C.policy(i.id), a = C.availability(i.id);
   if (i.custom) return UI.badge('Poured to order', 'info');
@@ -67,16 +140,29 @@ const receiveScan = it => {
   UI.receiveForm(pos.sort((a, b) => (a.expectedDate > b.expectedDate ? 1 : -1))[0].id, it.id);
 };
 const transferForm = (itemId = '') => {
-  const m = UI.modal({title: 'Transfer between locations', body: `<div class="stack"><div><label for="t-i">Item</label><select id="t-i">${UI.itemOptions(() => true, itemId)}</select></div>
-    <div class="fields"><div><label for="t-f">From</label><select id="t-f">${UI.locOptions('WH')}</select></div><div><label for="t-t">To</label><select id="t-t">${UI.locOptions('STU')}</select></div>
-    <div><label for="t-q">Quantity</label><input id="t-q" type="number" min="0" step="any" autofocus></div></div><div data-av class="small muted"></div>
-    <div><label for="t-n">Note</label><input id="t-n" placeholder="Optional"></div></div>`,
-    foot: `<button class="btn" data-x>Cancel</button><button class="btn pri" data-go>Transfer</button>`});
-  const av = () => { const i = SY.item(m.$('#t-i').value); m.$('[data-av]').textContent = `Available at source: ${UI.qtyFmt(SY.qty(i.id, m.$('#t-f').value), i)}`; };
-  ['#t-i', '#t-f'].forEach(s => m.$(s).onchange = av); av();
-  if (itemId && SY.item(itemId).type === 'finished') { m.$('#t-f').value = 'STU'; m.$('#t-t').value = 'STR'; av(); }
+  const fin = itemId && SY.item(itemId).type !== 'component';
+  const st = {from: fin ? 'STU' : 'WH', to: fin ? 'STR' : 'STU', lines: itemId ? [{itemId, qty: ''}] : [{itemId: '', qty: ''}]};
+  const m = UI.modal({title: 'New transfer', wide: true, body: `<div class="stack"><div class="fields"><div><label for="t-f">From</label><select id="t-f">${UI.locOptions(st.from)}</select></div><div><label for="t-t">To</label><select id="t-t">${UI.locOptions(st.to)}</select></div>
+    <div><label for="t-n">Note</label><input id="t-n" placeholder="Optional, e.g. Friday restock"></div></div>
+    <div data-lines class="stack"></div><div class="row"><button class="btn sm" data-add>${UI.icon('plus')} Add line</button><button class="btn sm scanbtn" data-scan>${UI.icon('scan')} Scan items</button><button class="btn sm" data-restock>Suggest storefront restock</button></div></div>`,
+    foot: `<button class="btn" data-x>Cancel</button><button class="btn pri" data-go>Create transfer</button>`});
+  const draw = () => {
+    m.$('[data-lines]').innerHTML = st.lines.map((l, i) => { const it = SY.item(l.itemId); return `<div class="row"><select data-i="${i}" style="flex:3"><option value="">Item…</option>${UI.itemOptions(x => !x.custom, l.itemId)}</select>
+      <input data-q="${i}" type="number" min="0" step="any" value="${l.qty}" placeholder="Qty" style="width:110px"><span class="small muted" style="width:150px">${it ? `${UI.qtyFmt(SY.qty(it.id, st.from), it)} at ${esc(SY.loc(st.from).short)}` : ''}</span><button class="btn sm ghost" data-r="${i}" aria-label="Remove">✕</button></div>`; }).join('');
+    m.$$('[data-i]').forEach(x => x.onchange = () => { st.lines[x.dataset.i].itemId = x.value; draw(); });
+    m.$$('[data-q]').forEach(x => x.oninput = () => st.lines[x.dataset.q].qty = x.value);
+    m.$$('[data-r]').forEach(x => x.onclick = () => { st.lines.splice(x.dataset.r, 1); draw(); });
+  };
+  m.$('#t-f').onchange = e => { st.from = e.target.value; draw(); };
+  m.$('#t-t').onchange = e => { st.to = e.target.value; draw(); };
+  m.$('[data-add]').onclick = () => { st.lines.push({itemId: '', qty: ''}); draw(); };
+  m.$('[data-scan]').onclick = () => UI.scan({title: 'Scan items to transfer', keepOpen: true, hint: 'Each scan adds 1.', onCode: it => { const l = st.lines.find(x => x.itemId === it.id); if (l) l.qty = (+l.qty || 0) + 1; else { const b = st.lines.find(x => !x.itemId); if (b) Object.assign(b, {itemId: it.id, qty: 1}); else st.lines.push({itemId: it.id, qty: 1}); } draw(); }});
+  m.$('[data-restock]').onclick = () => { st.from = 'STU'; st.to = 'STR'; m.$('#t-f').value = 'STU'; m.$('#t-t').value = 'STR';
+    const sug = C.restock('STU', 'STR', 10); if (!sug.length) { UI.toast('Storefront already has 10+ days of every candle (or the Studio has nothing to send).'); return; }
+    st.lines = sug.map(r => ({itemId: r.it.id, qty: r.qty})); m.$('#t-n').value = 'Storefront restock to 10 days of demand'; draw(); };
   m.$('[data-x]').onclick = m.close;
-  m.$('[data-go]').onclick = e => UI.run(e.currentTarget, async () => { await O.transfer({itemId: m.$('#t-i').value, from: m.$('#t-f').value, to: m.$('#t-t').value, qty: +m.$('#t-q').value, note: m.$('#t-n').value}); m.close(); }, 'Transfer recorded');
+  m.$('[data-go]').onclick = e => UI.run(e.currentTarget, async () => { const r = await O.transferDoc({from: st.from, to: st.to, lines: st.lines, note: m.$('#t-n').value}); m.close(); transferSlip(r.id); return r; }, r => `${r.id} recorded — ${r.lines.length} item(s) moved`);
+  draw();
 };
 const adjustForm = (itemId = '') => {
   const m = UI.modal({title: 'Inventory adjustment', body: `<div class="stack"><div><label for="a-i">Item</label><select id="a-i">${UI.itemOptions(() => true, itemId)}</select></div>

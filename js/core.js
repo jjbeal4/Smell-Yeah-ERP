@@ -36,7 +36,7 @@ U.store = {
 
 /* ---------- live state ---------- */
 const COLS = ['items', 'stock', 'locations', 'suppliers', 'customers', 'staff', 'history', 'purchaseOrders',
-  'productionOrders', 'salesOrders', 'sales', 'moves', 'config', 'forecasts'];
+  'productionOrders', 'salesOrders', 'sales', 'moves', 'config', 'forecasts', 'counts', 'transfers'];
 const S = SY.state = {}; COLS.forEach(c => S[c] = {});
 SY.status = {ready: false, connected: false, error: null, loaded: new Set(), canWrite: true};
 const listeners = new Set();
@@ -154,9 +154,10 @@ SY.loadSeed = async (onProgress = () => {}) => {
   data.purchaseOrders.forEach(x => jobs.push(['purchaseOrders', x.id, x]));
   data.productionOrders.forEach(x => jobs.push(['productionOrders', x.id, x]));
   data.salesOrders.forEach(x => jobs.push(['salesOrders', x.id, x]));
+  (data.counts || []).forEach(x => jobs.push(['counts', x.id, x]));
   // clear transactional collections
   const wipe = [];
-  ['sales', 'moves', 'forecasts', 'history', 'purchaseOrders', 'productionOrders', 'salesOrders'].forEach(c => Object.keys(S[c]).forEach(id => wipe.push([c, id])));
+  ['sales', 'moves', 'forecasts', 'history', 'purchaseOrders', 'productionOrders', 'salesOrders', 'counts', 'transfers'].forEach(c => Object.keys(S[c]).forEach(id => wipe.push([c, id])));
   const total = wipe.length + jobs.length; let done = 0;
   const retry = async f => { for (let a = 0; ; a++) { try { return await f(); } catch (e) { if (a >= 4 || !['resource_exhausted', 'unavailable'].includes(e?.code)) throw e; onProgress(done, total, 'Pausing for the database rate limit…'); await U.sleep(3000 * (a + 1)); } } };
   for (const [c, id] of wipe) { await retry(() => SY.del(c, id)); onProgress(++done, total); await U.sleep(30); }

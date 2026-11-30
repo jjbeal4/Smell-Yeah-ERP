@@ -312,6 +312,30 @@ staff = [
     {"id": "U6", "name": "Teammate 6", "role": "Finance", "pin": "6666"},
 ]
 
+# ---------------- Past cycle counts (for the inventory-accuracy KPI) ----------------
+counts = []
+cc_reasons = ["Cycle count correction", "Damaged in handling", "Theft / shrink", "Found stock"]
+d = HIST_START + dt.timedelta(days=12); n = 900
+locs_cycle = ["STR", "WH", "STU"]
+k = 0
+while d < TODAY - dt.timedelta(days=3):
+    loc = locs_cycle[k % 3]; k += 1; n += 1
+    pool = [i for i in items if not i.get("custom") and (i["type"] != "component" if loc == "STR" else (i["type"] == "component" if loc == "WH" else True))]
+    pick = random.sample(pool, min(len(pool), random.randint(6, 11)))
+    lines = []
+    for it in pick:
+        sysq = random.randint(8, 60) if it["uom"] == "ea" else round(random.uniform(10, 80), 1)
+        var = 0
+        if random.random() < 0.09:
+            var = random.choice([-2, -1, -1, 1]) if it["uom"] == "ea" else round(random.choice([-1.5, -0.8, 0.6]), 1)
+        lines.append({"itemId": it["id"], "system": sysq, "counted": round(sysq + var, 2), "variance": var, "value": round(var * it["avgCost"], 2),
+                      "reason": (random.choice(cc_reasons[:3]) if var < 0 else "Found stock") if var else None})
+    matched = sum(1 for l in lines if not l["variance"])
+    counts.append({"id": f"CC-{n}", "number": n, "locId": loc, "at": f"{iso(d)}T{random.choice(['08','09','17'])}:{random.choice(['05','20','40'])}:00",
+                   "by": random.choice(["JJ Beal", "Teammate 5"]), "blind": True, "lines": lines, "items": len(lines), "variances": len(lines) - matched,
+                   "accuracy": round(matched / len(lines), 4), "value": round(sum(l["value"] for l in lines), 2)})
+    d += dt.timedelta(days=random.randint(12, 18))
+
 settings = {"company": "Smell Yeah! Candles", "taxRate": 0.0745, "orderingCost": 35.0, "holdingCostPct": 0.25,
             "serviceZ": 1.65, "reviewPeriodDays": 14, "productionLeadDays": 2,
             "opex": {"Rent – Provo storefront & studio": 1850, "Wages (part-time staff)": 4600, "Utilities": 380, "Marketing": 550, "Software & card fees": 220},
@@ -321,7 +345,7 @@ settings = {"company": "Smell Yeah! Candles", "taxRate": 0.0745, "orderingCost":
 seed = {"version": 2, "today": iso(TODAY), "settings": settings, "locations": locations,
         "suppliers": [{k: v for k, v in s.items() if k not in ("late", "fill")} for s in suppliers],
         "items": items, "stock": stock, "history": list(history.values()), "purchaseOrders": pos,
-        "productionOrders": prods, "customers": customers, "salesOrders": sos, "staff": staff}
+        "productionOrders": prods, "counts": counts, "customers": customers, "salesOrders": sos, "staff": staff}
 json.dump(seed, open("data/seed.json", "w"), separators=(",", ":"))
 tot = sum(v[1] for m in history.values() for dd in m["days"].values() for v in dd.values())
 units = sum(v[0] for m in history.values() for dd in m["days"].values() for k, v in dd.items() if k.startswith("SY"))

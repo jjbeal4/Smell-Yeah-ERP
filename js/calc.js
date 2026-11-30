@@ -308,6 +308,22 @@ C.forecastDaily = itemId => {
   return r.daily;
 };
 
+/* cycle-count accuracy: share of counted lines where the shelf matched the system */
+C.countAccuracy = (days = 90) => cached('acc' + days, () => {
+  const from = U.addDays(U.today(), -(days - 1));
+  const cs = Object.values(S.counts).filter(c => (c.at || '').slice(0, 10) >= from).sort((a, b) => (a.at > b.at ? -1 : 1));
+  const lines = cs.flatMap(c => c.lines || []);
+  const matched = lines.filter(l => Math.abs(l.variance) < 1e-9).length;
+  const lastByLoc = {}; Object.values(S.counts).forEach(c => { if (!lastByLoc[c.locId] || c.at > lastByLoc[c.locId]) lastByLoc[c.locId] = c.at; });
+  return {counts: cs, sessions: cs.length, lines: lines.length, matched, accuracy: lines.length ? matched / lines.length : null,
+    absValue: U.sum(lines, l => Math.abs(l.value || 0)), netValue: U.sum(lines, l => l.value || 0), lastByLoc};
+});
+/* restock suggestion: bring a location up to N days of demand from another location's stock */
+C.restock = (from = 'STU', to = 'STR', days = 10) => SY.itemsList(i => (i.type === 'finished' && !i.custom) || i.type === 'resale').map(it => {
+  const d = C.demandAll()[it.id]?.avg || 0, target = Math.ceil(d * days), have = SY.qty(it.id, to), avail = SY.qty(it.id, from);
+  return {it, target, have, avail, qty: Math.max(0, Math.min(avail, target - have))};
+}).filter(r => r.qty > 0);
+
 /* low-stock list for dashboards & reports */
 C.lowStock = (useForecast) => SY.itemsList().map(it => C.policy(it.id, {useForecast})).filter(p => p && p.below).sort((a, b) => (a.ip - a.rop) / Math.max(a.rop, 1) - (b.ip - b.rop) / Math.max(b.rop, 1));
 }

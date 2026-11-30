@@ -40,6 +40,7 @@ UI.register('dashboard', {title: 'Dashboard', sub: 'Live snapshot of Smell Yeah!
         <div class="row between"><span>Open purchase orders</span><b>${Object.values(S.purchaseOrders).filter(p => p.status === 'Order Sent').length}</b></div>
         <div class="row between"><span>Production in progress</span><b>${Object.values(S.productionOrders).filter(w => w.status === 'In Progress').length} orders</b></div>
         <div class="row between"><span>Items below reorder point</span><b>${low.length}</b></div>
+        <div class="row between"><span>Inventory accuracy (cycle counts, 90 days)</span><b><a href="#inventory" style="color:inherit">${(a => a.accuracy == null ? '—' : U.pct(a.accuracy))(C.countAccuracy(90))}</a></b></div>
         <div class="row between"><span>Backordered items</span><b>${SY.itemsList().filter(i => C.availability(i.id).back > 0).length}</b></div>
         <div class="row between"><span>Owed to suppliers</span><b>${U.money(U.sum(Object.values(S.suppliers), s => C.scorecard(s.id)?.owed || 0), 0)}</b></div></div></div>
       <div class="card"><div class="card-h"><h2>Live activity</h2><span class="muted small">All users</span></div>
@@ -75,10 +76,51 @@ const addToCart = (it, n = 1, blend = null) => {
   const l = st.cart.find(x => (x.itemId + (x.blend ? ':' + x.blend.join('+') : '')) === key);
   if (it.custom) { if (l) l.qty += n; else st.cart.push({itemId: it.id, qty: n, price: it.price, discPct: 0, blend}); UI.render(true); return; }
   const have = SY.qty(it.id, st.loc), inCart = l ? l.qty : 0;
-  if (inCart + n > have) { const a = C.availability(it.id); UI.toast(`Only ${have} ${it.name} at ${SY.loc(st.loc).short}.` + (a.eta ? ` Next available ${U.fmtShort(a.eta)}.` : ''), 'bad'); return; }
+  if (inCart + n > have) { UI.backorderDialog(it, inCart + n - have, st.loc); return; }
   if (l) l.qty += n; else st.cart.push({itemId: it.id, qty: n, price: it.price, discPct: 0});
   UI.render(true);
 };
+/* Out of stock at the register: pull from another location, or backorder it with a promised date */
+UI.backorderDialog = (it, short, locId) => {
+  const st = pos();
+  const a = C.availability(it.id);
+  const others = SY.locList().filter(l => l.id !== locId && SY.qty(it.id, l.id) > 0);
+  const eta = a.eta || U.addDays(U.today(), C.leadTime(it) + (it.type === 'finished' ? 0 : 0));
+  const m = UI.modal({title: `${esc(it.name)} is out of stock here`, body: `<div class="stack">
+    <div class="row">${UI.thumb(it, 'thumb lg')}<div><b>${esc(SY.loc(locId).name)} has ${SY.qty(it.id, locId)}</b><div class="muted small">Need ${short} more for this sale.</div>
+      <div style="margin-top:6px">Estimated available: <b>${U.fmtDate(eta)}</b><div class="small muted">${esc(a.source || (it.type === 'finished' ? 'Production lead time' : 'Supplier lead time'))}</div></div></div></div>
+    ${others.length ? `<div class="note">${others.map(l => `<b>${SY.qty(it.id, l.id)}</b> at ${esc(l.name)}`).join(' · ')} — move some here now and keep selling.
+      <div class="row" style="margin-top:8px">${others.map(l => `<button class="btn sm pri" data-pull="${l.id}">Transfer ${Math.min(SY.qty(it.id, l.id), Math.max(short, 6))} from ${esc(l.short)}</button>`).join('')}</div></div>` : ''}
+    <h3 style="margin:6px 0 0">Or backorder it for the customer</h3>
+    <div class="fields"><div><label for="bo-c">Customer</label><select id="bo-c"><option value="">Choose…</option>${Object.values(S.customers).sort((x, y) => x.name.localeCompare(y.name)).map(c => `<option value="${c.id}" ${c.id === st.cust ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="_new">+ New customer…</option></select></div>
+      <div><label for="bo-q">Quantity</label><input id="bo-q" type="number" min="1" value="${short}"></div><div><label for="bo-d">Promise date</label><input id="bo-d" type="date" value="${eta}"></div></div>
+    <div class="fields" data-new hidden><div><label for="bo-n">Name</label><input id="bo-n"></div><div><label for="bo-e">Email</label><input id="bo-e" type="email"></div><div><label for="bo-p">Phone</label><input id="bo-p"></div></div></div>`,
+    foot: `<button class="btn" data-x>Cancel</button><button class="btn pri" data-bo>Create backorder</button>`});
+  m.$('#bo-c').onchange = e => m.$('[data-new]').hidden = e.target.value !== '_new';
+  m.$('[data-x]').onclick = m.close;
+  m.$$('[data-pull]').forEach(b => b.onclick = e => UI.run(e.currentTarget, async () => {
+    const from = b.dataset.pull, q = Math.min(SY.qty(it.id, from), Math.max(short, 6));
+    const r = await O.transferDoc({from, to: locId, lines: [{itemId: it.id, qty: q}], note: 'Pulled to register for a sale'}); m.close(); addToCart(it, short); return r;
+  }, r => `${r.id}: moved ${r.lines[0].qty} to ${SY.loc(locId).short} — added to cart`));
+  m.$('[data-bo]').onclick = e => UI.run(e.currentTarget, async () => {
+    let cid = m.$('#bo-c').value;
+    if (cid === '_new') { const name = m.$('#bo-n').value.trim(); if (!name) throw Object.assign(new Error('Enter the new customer’s name.'), {user: true});
+      cid = 'CUS-' + (100 + Object.keys(S.customers).length + 1); await SY.set('customers', cid, {id: cid, name, email: m.$('#bo-e').value.trim().toLowerCase(), phone: m.$('#bo-p').value, city: 'Provo', pin: String(1000 + Math.floor(Math.random() * 9000)), since: U.today()}); }
+    const r = await O.backorder({itemId: it.id, qty: +m.$('#bo-q').value, customerId: cid, locId, eta: m.$('#bo-d').value});
+    m.close(); backorderSlip(r); return r;
+  }, r => `Backorder SO-${r.number} created`);
+};
+const backorderSlip = o => {
+  const c = S.customers[o.customerId], l = o.lines[0], it = SY.item(l.itemId);
+  const html = `<div class="receipt"><div class="c"><b style="font-size:16px">SMELL YEAH! CANDLES</b><br>BACKORDER CONFIRMATION<br>${U.fmtTime(o.createdAt)}</div><hr>
+    <div class="r"><span>Order SO-${o.number}</span><span>${esc(SY.who())}</span></div><div>Customer: ${esc(c?.name || '')}</div><hr>
+    <div class="r"><span>${l.qty} × ${esc(it.name)}</span><span>${U.money(l.qty * l.price)}</span></div><hr>
+    <div class="r" style="font-weight:700"><span>Ready for pickup by</span><span>${U.fmtDate(o.dueDate)}</span></div><div>Pickup at ${esc(SY.loc(o.locId).name)} · pay at pickup</div><hr><div class="c">We’ll have it poured and waiting.</div></div>`;
+  const m = UI.modal({title: 'Backorder created', body: html, foot: `<button class="btn" data-p>Print</button><a class="btn pri" href="#orders">View in Sales Orders</a>`});
+  m.$('[data-p]').onclick = () => UI.print(html, 'Backorder confirmation');
+  m.$('a').onclick = () => m.close();
+};
+
 /* Customizable: pick two of the ten scents to blend */
 UI.blendPicker = (onPick, title = 'Build your blend') => {
   const sc = O.scents();
@@ -159,7 +201,7 @@ UI.receipt = r => {
     <div class="r"><span>Tax ${U.pct(+SY.settings().taxRate, 2)}</span><span>${U.money(r.tax)}</span></div>
     <div class="r" style="font-weight:700;font-size:15px"><span>${r.total < 0 ? 'REFUND' : 'TOTAL'}</span><span>${U.money(Math.abs(r.total))}</span></div>
     <div class="r"><span>Paid by</span><span>${esc(r.payment)}</span></div><hr><div class="c">Thanks for lighting one up.<br>Returns within 30 days with receipt.</div></div>`,
-    foot: `<button class="btn" data-copy>Copy receipt text</button>`, onMount: m => m.$('[data-copy]').onclick = () => navigator.clipboard?.writeText(m.$('.receipt').innerText).then(() => UI.toast('Copied'), () => {})});
+    foot: `<button class="btn" data-copy>Copy receipt text</button><button class="btn pri" data-print>Print receipt</button>`, onMount: m => { m.$('[data-copy]').onclick = () => navigator.clipboard?.writeText(m.$('.receipt').innerText).then(() => UI.toast('Copied'), () => {}); m.$('[data-print]').onclick = () => UI.print(m.$('.receipt').outerHTML, 'Receipt'); }});
 };
 
 /* ================= SALES ORDERS ================= */

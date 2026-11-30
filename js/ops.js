@@ -94,6 +94,46 @@ O.returnOrExchange = async ({origId = null, locId, returns, exchange = [], custo
 };
 
 /* ---------- Inventory ---------- */
+/* multi-line transfer document (TR-####) with a printable slip */
+O.transferDoc = async ({from, to, lines, note = ''}) => {
+  if (from === to) err('Pick two different locations.');
+  lines = lines.filter(l => l.itemId && +l.qty > 0).map(l => ({itemId: l.itemId, qty: +l.qty}));
+  if (!lines.length) err('Add at least one item with a quantity.');
+  const tot = {}; lines.forEach(l => tot[l.itemId] = (tot[l.itemId] || 0) + l.qty);
+  const short = Object.entries(tot).filter(([id, q]) => SY.qty(id, from) < q - 1e-9);
+  if (short.length) err('Not enough at ' + SY.loc(from).name + ': ' + short.map(([id, q]) => `${SY.item(id).name} (need ${U.num(q, 1)}, have ${U.num(SY.qty(id, from), 1)})`).join('; ') + '.');
+  const number = SY.nextNumber('transfers', 2000), id = 'TR-' + number;
+  for (const l of lines) {
+    await SY.moveStock({itemId: l.itemId, locId: from, delta: -l.qty, type: 'transfer', ref: id, note: 'To ' + SY.loc(to).name + (note ? ' · ' + note : '')});
+    await SY.moveStock({itemId: l.itemId, locId: to, delta: l.qty, type: 'transfer', ref: id, note: 'From ' + SY.loc(from).name + (note ? ' · ' + note : '')});
+  }
+  const doc = {number, from, to, note, at: U.now(), by: SY.who(), lines: lines.map(l => ({...l, unitCost: U.r4(SY.item(l.itemId).avgCost || 0)}))};
+  await SY.set('transfers', id, doc);
+  return {id, ...doc};
+};
+/* cycle count: post every counted line, write variances with reason codes, keep the count record for accuracy KPIs */
+O.postCount = async ({locId, lines, blind = false}) => {
+  const counted = lines.filter(l => l.counted !== '' && l.counted != null && !isNaN(+l.counted));
+  if (!counted.length) err('Enter at least one counted quantity.');
+  const number = SY.nextNumber('counts', 900), id = 'CC-' + number;
+  const out = [];
+  for (const l of counted) {
+    const cur = SY.qty(l.itemId, locId), variance = U.r4(+l.counted - cur), it = SY.item(l.itemId);
+    if (variance && !l.reason) err('Pick a reason code for ' + it.name + '.');
+    if (variance) await SY.moveStock({itemId: l.itemId, locId, delta: variance, type: 'adjust', ref: id, reason: l.reason, note: 'Cycle count'});
+    out.push({itemId: l.itemId, system: cur, counted: +l.counted, variance, value: U.r2(variance * (it.avgCost || 0)), reason: variance ? l.reason : null});
+  }
+  const matched = out.filter(l => Math.abs(l.variance) < 1e-9).length;
+  const doc = {number, locId, at: U.now(), by: SY.who(), blind, lines: out, items: out.length, variances: out.length - matched, accuracy: U.r4(matched / out.length), value: U.r2(U.sum(out, l => l.value))};
+  await SY.set('counts', id, doc);
+  return {id, ...doc};
+};
+/* backorder from the register: an open sales order promised for the estimated available date */
+O.backorder = async ({itemId, qty, customerId, locId, eta, notes = ''}) => {
+  if (!customerId) err('Pick or add the customer for the backorder.');
+  return O.createSO({customerId, locId, dueDate: eta || U.addDays(U.today(), C_lead(itemId)), channel: 'Backorder (POS)', notes: notes || 'Backordered at the register', lines: [{itemId, qty}]});
+};
+const C_lead = id => SY.C.leadTime(SY.item(id));
 O.transfer = async ({itemId, from, to, qty, note = ''}) => {
   if (!(qty > 0)) err('Enter a quantity greater than zero.');
   if (from === to) err('Pick two different locations.');
