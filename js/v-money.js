@@ -113,7 +113,7 @@ UI.register('about', {title: 'About this system', sub: 'How Smell Yeah! ERP was 
     return `<div class="grid g2"><div class="card"><h2>Built with</h2><div class="stack">
       <div><b>AI coding tool:</b> Claude (Anthropic) — Claude Opus 5.5 in the Claude app, used to design the data model, write all application code, generate the starting data, and test calculations.</div>
       ${window.SY_BACKEND === 'supabase' ? `<div><b>Database:</b> Supabase (PostgreSQL) with realtime subscriptions — every user’s screen listens for changes, so a sale on one login updates inventory on every other login within seconds.</div>
-      <div><b>AI features:</b> Claude via the Anthropic API, called through a Supabase Edge Function that keeps the API key secret. Powers the demand forecast and the “Ask the ERP” assistant, which reads live data through tools the app provides.</div>`
+      ${window.SY_AI_OFF ? '' : '<div><b>AI features:</b> Claude via the Anthropic API, called through a Supabase Edge Function that keeps the API key secret. Powers the demand forecast and the “Ask the ERP” assistant, which reads live data through tools the app provides.</div>'}`
       : `<div><b>Database:</b> Claude Artifacts shared database — a realtime document store. Every user’s screen subscribes to live changes, so a sale on one login updates inventory on every other login within seconds.</div>
       <div><b>AI features:</b> Claude, called from inside the app, powers the demand forecast and the “Ask the ERP” assistant. It reads live data through tools the app provides.</div>`}
       <div><b>Libraries:</b> Chart.js (charts), JsBarcode (EAN-13 label rendering), ZXing (reading barcodes from phone-camera photos).</div>

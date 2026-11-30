@@ -197,7 +197,7 @@ UI.render = (soft) => {
   const root = document.getElementById('root');
   if (!SY.session) return SY.Login.render(root);
   if (SY.session.customer) return SY.Portal.render(root, soft);
-  let id = (location.hash || '').slice(1); if (!UI.views[id]) id = 'dashboard';
+  let id = (location.hash || '').slice(1); if (!UI.views[id] || (window.SY_AI_OFF && UI.views[id].ai)) id = 'dashboard';
   UI.cur = id; const v = UI.views[id];
   const me = SY.session.staff;
   if (!root.querySelector('.app')) {
@@ -206,7 +206,7 @@ UI.render = (soft) => {
   }
   const counts = {orders: Object.values(S.salesOrders).filter(o => o.status === 'Order Placed').length, purchasing: Object.values(S.purchaseOrders).filter(p => p.status === 'Order Sent').length,
     production: Object.values(S.productionOrders).filter(w => ['Planned', 'In Progress'].includes(w.status)).length, replenish: C_low()};
-  document.getElementById('nav').innerHTML = UI.groups.map(([g, ids]) => `<div class="nav-h">${g}</div>` + ids.filter(i => UI.views[i]).map(i => `<a href="#${i}" class="${i === id ? 'on' : ''}">${UI.icon(UI.views[i].icon)}<span>${UI.views[i].nav || UI.views[i].title}</span>${counts[i] ? `<span class="pill">${counts[i]}</span>` : ''}</a>`).join('')).join('');
+  document.getElementById('nav').innerHTML = UI.groups.filter(([, ids]) => ids.some(i => UI.views[i] && !(window.SY_AI_OFF && UI.views[i].ai))).map(([g, ids]) => `<div class="nav-h">${g}</div>` + ids.filter(i => UI.views[i] && !(window.SY_AI_OFF && UI.views[i].ai)).map(i => `<a href="#${i}" class="${i === id ? 'on' : ''}">${UI.icon(UI.views[i].icon)}<span>${UI.views[i].nav || UI.views[i].title}</span>${counts[i] ? `<span class="pill">${counts[i]}</span>` : ''}</a>`).join('')).join('');
   const st = SY.status;
   document.getElementById('top').innerHTML = `<button class="btn ghost menu-btn" aria-label="Menu" data-menu>${UI.icon('menu')}</button>
     <h1>${v.title}<span class="sub">${v.sub || ''}</span></h1>
