@@ -26,7 +26,7 @@ const calendar = () => { const y = +U.today().slice(0, 4); const ev = [];
 
 /* ================= AI DEMAND FORECAST ================= */
 const fst = () => UI.vs('fc', {busy: false, msg: ''});
-UI.register('forecast', {title: 'AI Demand Forecast', sub: 'Statistical baseline from 26 weeks of sales + Claude’s read of seasonality, holidays and open orders', icon: 'ai', nav: 'AI Forecast',
+UI.register('forecast', {ai: true,title: 'AI Demand Forecast', sub: 'Statistical baseline from 26 weeks of sales + Claude’s read of seasonality, holidays and open orders', icon: 'ai', nav: 'AI Forecast',
   render() {
     const st = fst(), f = S.forecasts.latest, wh = weeklyHistory();
     const ids = Object.keys(wh.per);
@@ -104,7 +104,7 @@ const tools = () => [
 const RULES = () => `You are "Ask the ERP", the built-in assistant inside Smell Yeah! Candles' ERP (a men's candle maker in Provo, Utah). Today is ${U.today()}. The user is ${SY.who()} (${SY.me()?.role || 'staff'}).
 Answer using ONLY numbers you get from the tools — call them; never invent figures. Be concise and practical: lead with the answer, then 2–5 short bullets with the supporting numbers, then one recommended action when useful. Use plain text (no markdown tables, no headers). Explain ERP / MRP / inventory concepts in plain language if asked (reorder point, EOQ, safety stock, turnover, weighted average cost, BOM).`;
 const SUGG = ['What do I need to order this week, and from whom?', 'Which supplier should we replace and why?', 'How did the last 30 days compare to the 30 before?', 'Will we run short on anything for the open sales orders?', 'Which candle makes us the most gross profit?', 'Explain our reorder point for 16 oz jars'];
-UI.register('ask', {title: 'Ask the ERP', sub: 'Ask questions in plain English — Claude answers from live system data', icon: 'chat',
+UI.register('ask', {ai: true,title: 'Ask the ERP', sub: 'Ask questions in plain English — Claude answers from live system data', icon: 'chat',
   render() {
     const st = ch();
     return `<div class="grid g-side"><div class="card"><div class="chat" id="chatlog">${st.msgs.length ? st.msgs.map((m, i) => `<div class="msg ${m.role === 'user' ? 'u' : m.role === 'tool' ? 't' : 'a'}" ${i === st.msgs.length - 1 && st.busy ? 'id="streaming"' : ''}>${esc(m.content)}</div>`).join('') : `<div class="empty">Ask anything about sales, stock, suppliers, production or planning. Claude looks up live numbers before answering.</div>`}</div>

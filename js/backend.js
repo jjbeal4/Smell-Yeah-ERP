@@ -137,6 +137,7 @@ if (!window.claude) {
   };
   sample.limits = async () => ({maxPromptBytes: 262144, images: {maxCount: 4, maxInputBytes: 20e6, mediaTypes: ['image/jpeg', 'image/png', 'image/webp']}, tools: {maxCount: 16}});
 
-  window.claude = {use: async name => ({db, user, sample: sb ? sample : null})[name] ?? null};
+  window.SY_AI_OFF = !cfg.aiEnabled;
+  window.claude = {use: async name => ({db, user, sample: sb && cfg.aiEnabled ? sample : null})[name] ?? null};
 }
 }
