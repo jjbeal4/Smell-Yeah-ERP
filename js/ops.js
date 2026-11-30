@@ -8,10 +8,21 @@ const err = m => { const e = new Error(m); e.user = true; throw e; };
 // lines: [{itemId, qty, price, discPct}], orderDisc: $ off whole order
 O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'Card', channel = 'POS', refOrder = null}) => {
   if (!lines.length) err('Cart is empty.');
-  for (const l of lines) { const have = SY.qty(l.itemId, locId); if (l.qty > have) err(`Only ${have} of ${SY.item(l.itemId).name} at ${SY.loc(locId).name}.`); }
+  for (const l of lines) { if (SY.item(l.itemId)?.custom) continue; const have = SY.qty(l.itemId, locId); if (l.qty > have) err(`Only ${have} of ${SY.item(l.itemId).name} at ${SY.loc(locId).name}.`); }
+  // Customizable candles are poured to order at the Pour Studio: check every component (incl. the two blend oils) is there
+  const need = {};
+  lines.filter(l => SY.item(l.itemId)?.custom).forEach(l => { const p = O.customParts(l.itemId, l.blend, l.qty); Object.entries(p).forEach(([k, q]) => need[k] = (need[k] || 0) + q); });
+  const shortC = Object.entries(need).filter(([k, q]) => SY.qty(k, 'STU') < q - 1e-9);
+  if (shortC.length) err('Not enough at the Pour Studio to pour the custom candle: ' + shortC.map(([k, q]) => `${SY.item(k).name} (need ${U.num(q, 1)}, have ${U.num(SY.qty(k, 'STU'), 1)})`).join('; ') + '.');
   const set = SY.settings();
   const out = lines.map(l => {
     const it = SY.item(l.itemId);
+    if (it.custom) {
+      const parts = O.customParts(l.itemId, l.blend, 1);
+      const cost = U.sum(Object.entries(parts), ([k, q]) => q * (SY.item(k).avgCost || 0));
+      const gross = l.qty * l.price, lineDisc = gross * (l.discPct || 0) / 100, discount = U.r2(lineDisc + (gross - lineDisc) * (orderDiscPct || 0) / 100);
+      return {itemId: l.itemId, name: O.customName(l.blend), blend: l.blend, qty: l.qty, price: l.price, discount, revenue: U.r2(gross - discount), unitCost: U.r4(cost), cogs: U.r2(cost * l.qty)};
+    }
     const gross = l.qty * l.price;
     const lineDisc = gross * (l.discPct || 0) / 100;
     const afterLine = gross - lineDisc;
@@ -26,8 +37,26 @@ O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'C
   const id = 'R-' + number;
   const doc = {number, type: 'sale', at: U.now(), locId, customerId, channel, payment, staff: SY.who(), lines: out, subtotal, discount, tax, total, cogs: U.r2(U.sum(out, l => l.cogs)), refOrder};
   await SY.set('sales', id, doc);
-  for (const l of out) await SY.moveStock({itemId: l.itemId, locId, delta: -l.qty, type: 'sale', ref: id, unitCost: l.unitCost});
+  for (const l of out) {
+    if (SY.item(l.itemId)?.custom) { for (const [k, q] of Object.entries(O.customParts(l.itemId, l.blend, l.qty))) await SY.moveStock({itemId: k, locId: 'STU', delta: -q, type: 'issue', ref: id, note: 'Poured to order: ' + l.name}); }
+    else await SY.moveStock({itemId: l.itemId, locId, delta: -l.qty, type: 'sale', ref: id, unitCost: l.unitCost});
+  }
   return {id, ...doc};
+};
+
+/* ---------- Customizable (build-your-own blend) ---------- */
+O.scents = () => SY.itemsList(i => i.type === 'finished' && !i.custom && i.bom?.some(b => b.itemId.startsWith('CMP-OIL-')));
+O.oilOf = scentId => SY.item(scentId)?.bom?.find(b => b.itemId.startsWith('CMP-OIL-'))?.itemId;
+O.customName = blend => 'Customizable' + (blend?.length ? ' (' + blend.map(b => SY.item(b)?.name || b).join(' + ') + ')' : '');
+// components for qty custom candles: base BOM + blend oil split evenly between the chosen scents (unknown blend = average of all scents)
+O.customParts = (itemId, blend, qty) => {
+  const it = SY.item(itemId), parts = {};
+  (it.bom || []).forEach(b => parts[b.itemId] = (parts[b.itemId] || 0) + b.qty * qty);
+  const oz = (+it.blendOz || 1.2) * qty;
+  const oils = (blend?.length ? blend : O.scents().map(s => s.id)).map(O.oilOf).filter(Boolean);
+  oils.forEach(o => parts[o] = (parts[o] || 0) + oz / oils.length);
+  Object.keys(parts).forEach(k => parts[k] = U.r4(parts[k]));
+  return parts;
 };
 
 /* ---------- Returns & exchanges ---------- */
@@ -122,15 +151,15 @@ O.createSO = async ({customerId, locId, dueDate, lines, channel = 'Sales order',
   const number = SY.nextNumber('salesOrders', 7000);
   const id = 'SO-' + number;
   const doc = {number, customerId, locId, dueDate, channel, notes, status: 'Order Placed', createdAt: U.now(), createdBy: SY.who(),
-    lines: lines.map(l => ({itemId: l.itemId, qty: +l.qty, price: +l.price || SY.item(l.itemId).price, fulfilled: 0})),
+    lines: lines.map(l => ({itemId: l.itemId, qty: +l.qty, price: +l.price || SY.item(l.itemId).price, fulfilled: 0, ...(l.blend ? {blend: l.blend} : {})})),
     history: [{status: 'Order Placed', at: U.now(), by: SY.who()}]};
   await SY.set('salesOrders', id, doc);
   return {id, ...doc};
 };
 O.fulfillSO = async id => {
   const o = S.salesOrders[id];
-  const lines = o.lines.map(l => ({itemId: l.itemId, qty: l.qty - (l.fulfilled || 0), price: l.price})).filter(l => l.qty > 0);
-  const short = lines.filter(l => SY.qty(l.itemId, o.locId) < l.qty);
+  const lines = o.lines.map(l => ({itemId: l.itemId, qty: l.qty - (l.fulfilled || 0), price: l.price, blend: l.blend})).filter(l => l.qty > 0);
+  const short = lines.filter(l => !SY.item(l.itemId)?.custom && SY.qty(l.itemId, o.locId) < l.qty);
   if (short.length) err('Not enough stock at ' + SY.loc(o.locId).name + ' for: ' + short.map(l => `${SY.item(l.itemId).name} (have ${SY.qty(l.itemId, o.locId)}, need ${l.qty})`).join('; ') + '. Transfer or produce first.');
   const r = await O.sale({lines, locId: o.locId, customerId: o.customerId, channel: o.channel || 'Sales order', refOrder: id, payment: 'On account'});
   await SY.update('salesOrders', id, {status: 'Fulfilled', lines: o.lines.map(l => ({...l, fulfilled: l.qty})), saleId: r.id, fulfilledAt: U.now(), history: [...(o.history || []), {status: 'Fulfilled', at: U.now(), by: SY.who()}]});
@@ -141,6 +170,7 @@ O.setSOStatus = async (id, status) => { const o = S.salesOrders[id]; await SY.up
 /* ---------- Production ---------- */
 O.createWO = async ({itemId, qty, locId = 'STU', dueDate, notes = ''}) => {
   const it = SY.item(itemId); if (!it?.bom?.length) err('Pick an item that has a bill of materials.');
+  if (it.custom) err('Customizable candles are poured to order when sold — no production order needed.');
   if (!(qty > 0)) err('Enter a quantity.');
   const number = SY.nextNumber('productionOrders', 5000);
   const id = 'WO-' + number;

@@ -183,3 +183,8 @@ tr.tot td{font-weight:700;background:var(--card2)}
 @media(max-width:1000px){.pos>.card{order:-1;position:static}}
 @media(max-width:600px){.top{position:static;padding:10px 14px;gap:8px}.top .sub{display:none}.top h1{flex:1 1 calc(100% - 70px)}.chip b,.chip small{display:none}.chip{padding:2px}}
 @media(max-width:600px){.pos .btn.pri{white-space:normal;flex:1 1 100%}}
+
+.thumb{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:8px;margin-bottom:6px;background:var(--card2)}
+.thumb.lg{width:110px;flex:none;margin:0}.thumb.sm{width:56px;aspect-ratio:3/4;display:block;margin:0 auto 4px}
+.tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+.pcard .thumb{aspect-ratio:1/1;object-position:center 40%}

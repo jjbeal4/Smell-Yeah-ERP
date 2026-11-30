@@ -41,7 +41,8 @@ SY.Portal = {render(root, soft) {
   const st = ps(), me = S.customers[SY.session.customer.id] || SY.session.customer;
   const prods = SY.itemsList(i => i.type === 'finished' || i.type === 'resale');
   const sell = SY.locList().filter(l => l.sellable);
-  const cartLines = Object.entries(st.cart).filter(([, q]) => q > 0).map(([id, q]) => ({it: SY.item(id), q}));
+  const cartLines = Object.entries(st.cart).filter(([, q]) => q > 0).map(([key, q]) => { const [id, bl] = key.split('|'); return {key, it: SY.item(id), q, blend: bl ? bl.split('+') : null}; }).filter(l => l.it);
+  const lname = l => l.it.custom ? O.customName(l.blend) : l.it.name;
   const total = U.sum(cartLines, l => l.q * l.it.price), tax = total * (+SY.settings().taxRate || 0);
   const mine = Object.values(S.salesOrders).filter(o => o.customerId === me.id).sort((a, b) => b.number - a.number);
   const y = window.scrollY;
@@ -50,28 +51,30 @@ SY.Portal = {render(root, soft) {
       <span>Hi, <b style="font:600 15px Barlow">${esc(me.name.split(' ')[0])}</b></span><button class="btn sm" data-out>Sign out</button></div>
     <div class="main" style="margin:0 auto">${st.tab === 'shop' ? `<div class="pos"><div><h2>Live inventory</h2><p class="muted small" style="margin-top:-6px">Stock updates in real time as the store sells and pours.</p>
       <div class="prod">${prods.map(i => { const by = sell.map(l => [l, SY.qty(i.id, l.id)]); const av = C.availability(i.id); const q = st.cart[i.id] || 0;
-        return `<div class="pcard"><div class="art" style="background:${UI.scentColor(i)}22"><svg viewBox="0 0 60 70" width="54" height="64"><path d="M30 6c4 6 7 9 7 15a7 7 0 0 1-14 0c0-4 2-6 4-8 0 3 1 5 3 5 0-5-1-7 0-12z" fill="#c4621d"/><rect x="10" y="30" width="40" height="36" rx="6" fill="${UI.scentColor(i)}"/><rect x="16" y="40" width="28" height="14" rx="2" fill="#f5eee2"/><line x1="30" y1="26" x2="30" y2="31" stroke="#2a1a12" stroke-width="2"/></svg></div>
-          <b>${esc(i.name)}</b><span class="cond" style="font-size:20px;font-weight:700">${U.money(i.price)}</span>
-          <div class="small">${by.map(([l, n]) => `<div class="row between"><span>${esc(l.name)}</span>${n > 0 ? `<b style="color:var(--ok)">${n} in stock</b>` : '<span class="muted">out</span>'}</div>`).join('')}${by.every(([, n]) => n <= 0) && av.eta ? `<div class="muted">Back ~${U.fmtShort(av.eta)}</div>` : ''}</div>
-          <div class="row between" style="margin-top:auto"><div class="qty"><button data-dec="${i.id}" aria-label="Less">−</button><span>${q}</span><button data-inc="${i.id}" aria-label="More">+</button></div></div></div>`; }).join('')}</div></div>
+        return `<div class="pcard">${UI.thumb(i)}
+          <b>${esc(i.name)}</b>${i.scent ? `<span class="small muted">${esc(i.scent)}</span>` : ''}<span class="cond" style="font-size:20px;font-weight:700">${U.money(i.price)}</span>
+          ${i.custom ? `<div class="small">Poured to order at the Pour Studio — pick any two scents.</div><button class="btn sm pri" data-blend="${i.id}" style="margin-top:auto">Build your blend</button></div>` : `<div class="small">${by.map(([l, n]) => `<div class="row between"><span>${esc(l.name)}</span>${n > 0 ? `<b style="color:var(--ok)">${n} in stock</b>` : '<span class="muted">out</span>'}</div>`).join('')}${by.every(([, n]) => n <= 0) && av.eta ? `<div class="muted">Back ~${U.fmtShort(av.eta)}</div>` : ''}</div>
+          <div class="row between" style="margin-top:auto"><div class="qty"><button data-dec="${i.id}" aria-label="Less">−</button><span>${q}</span><button data-inc="${i.id}" aria-label="More">+</button></div></div></div>`}`; }).join('')}</div></div>
       <div class="card" style="position:sticky;top:16px"><h2>Your pickup order</h2>
         ${st.done ? `<div class="note" style="margin-bottom:10px">✓ Order SO-${st.done} placed! We’ll have it ready at pickup.</div>` : ''}
-        ${cartLines.length ? cartLines.map(l => `<div class="row between" style="padding:6px 0;border-bottom:1px dashed var(--line)"><span>${l.q}× ${esc(l.it.name)}</span><b>${U.money(l.q * l.it.price)}</b></div>`).join('') : '<div class="empty">Add candles to start an order.</div>'}
+        ${cartLines.length ? cartLines.map(l => `<div class="row between" style="padding:6px 0;border-bottom:1px dashed var(--line)"><span>${l.q}× ${esc(lname(l))}${l.it.custom ? ` <button class="btn sm ghost" data-rmk="${esc(l.key)}" aria-label="Remove">✕</button>` : ''}</span><b>${U.money(l.q * l.it.price)}</b></div>`).join('') : '<div class="empty">Add candles to start an order.</div>'}
         <div class="fields" style="margin-top:12px"><div><label for="pc-l">Pick up at</label><select id="pc-l">${UI.locOptions(st.loc, l => l.sellable)}</select></div><div><label for="pc-d">Pickup date</label><input id="pc-d" type="date" min="${U.today()}" value="${st.date}"></div></div>
-        ${cartLines.some(l => SY.qty(l.it.id, st.loc) < l.q) ? `<div class="note small" style="margin-top:8px">Some items aren’t in stock at ${esc(SY.loc(st.loc).name)} yet — we’ll move or pour them before pickup.</div>` : ''}
+        ${cartLines.some(l => !l.it.custom && SY.qty(l.it.id, st.loc) < l.q) ? `<div class="note small" style="margin-top:8px">Some items aren’t in stock at ${esc(SY.loc(st.loc).name)} yet — we’ll move or pour them before pickup.</div>` : ''}
         <div class="totals" style="margin-top:10px"><div><span>Subtotal</span><span>${U.money(total)}</span></div><div><span>Tax</span><span>${U.money(tax)}</span></div><div class="grand"><span>Pay at pickup</span><span>${U.money(total + tax)}</span></div></div>
         <button class="btn pri" style="width:100%;margin-top:10px;min-height:50px" data-place ${cartLines.length ? '' : 'disabled'}>Place pickup order</button></div></div>`
-    : `<h2>My orders</h2>${UI.table([{h: 'Order', f: o => `<b>SO-${o.number}</b>`}, {h: 'Placed', f: o => U.fmtTime(o.createdAt)}, {h: 'Pickup', f: o => `${U.fmtShort(o.dueDate)} · ${esc(SY.loc(o.locId)?.name)}`}, {h: 'Items', f: o => o.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.name)}`).join('<br>')}, {h: 'Total', n: 1, f: o => U.money(U.sum(o.lines, l => l.qty * l.price) * (1 + (+SY.settings().taxRate || 0)))},
-        {h: 'Status', f: o => o.status === 'Order Placed' ? (o.lines.every(l => SY.qty(l.itemId, o.locId) >= l.qty) ? UI.badge('Being prepared', 'info') : UI.badge('Waiting on stock', 'warn')) : o.status === 'Fulfilled' ? UI.badge('Picked up', 'ok') : UI.status(o.status)}], mine, {empty: 'No orders yet.'})}`}</div>`;
+    : `<h2>My orders</h2>${UI.table([{h: 'Order', f: o => `<b>SO-${o.number}</b>`}, {h: 'Placed', f: o => U.fmtTime(o.createdAt)}, {h: 'Pickup', f: o => `${U.fmtShort(o.dueDate)} · ${esc(SY.loc(o.locId)?.name)}`}, {h: 'Items', f: o => o.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name)}`).join('<br>')}, {h: 'Total', n: 1, f: o => U.money(U.sum(o.lines, l => l.qty * l.price) * (1 + (+SY.settings().taxRate || 0)))},
+        {h: 'Status', f: o => o.status === 'Order Placed' ? (o.lines.every(l => SY.item(l.itemId)?.custom || SY.qty(l.itemId, o.locId) >= l.qty) ? UI.badge('Being prepared', 'info') : UI.badge('Waiting on stock', 'warn')) : o.status === 'Fulfilled' ? UI.badge('Picked up', 'ok') : UI.status(o.status)}], mine, {empty: 'No orders yet.'})}`}</div>`;
   if (soft) window.scrollTo(0, y);
   root.querySelector('[data-out]').onclick = () => { SY.session = null; U.store.del('session'); UI.render(); };
   root.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { st.tab = b.dataset.t; UI.render(); });
   root.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { st.cart[b.dataset.inc] = (st.cart[b.dataset.inc] || 0) + 1; st.done = null; UI.render(true); });
   root.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { st.cart[b.dataset.dec] = Math.max(0, (st.cart[b.dataset.dec] || 0) - 1); UI.render(true); });
+  root.querySelectorAll('[data-blend]').forEach(b => b.onclick = () => UI.blendPicker(bl => { const k = b.dataset.blend + '|' + bl.join('+'); st.cart[k] = (st.cart[k] || 0) + 1; st.done = null; UI.render(true); }));
+  root.querySelectorAll('[data-rmk]').forEach(b => b.onclick = () => { delete st.cart[b.dataset.rmk]; UI.render(true); });
   root.querySelector('#pc-l') && (root.querySelector('#pc-l').onchange = e => { st.loc = e.target.value; UI.render(true); });
   root.querySelector('#pc-d') && (root.querySelector('#pc-d').onchange = e => { st.date = e.target.value; });
   root.querySelector('[data-place]') && (root.querySelector('[data-place]').onclick = e => UI.run(e.currentTarget, async () => {
-    const r = await O.createSO({customerId: me.id, locId: st.loc, dueDate: st.date, channel: 'Online pickup', lines: cartLines.map(l => ({itemId: l.it.id, qty: l.q}))});
+    const r = await O.createSO({customerId: me.id, locId: st.loc, dueDate: st.date, channel: 'Online pickup', lines: cartLines.map(l => ({itemId: l.it.id, qty: l.q, ...(l.blend ? {blend: l.blend} : {})}))});
     st.cart = {}; st.done = r.number; UI.render(true);
   }, 'Order placed!'));
 }};

@@ -39,7 +39,8 @@ C.demandAll = (lookback) => cached('dem' + lookback, () => {
   days.forEach((d, i) => Object.entries(sbd[d] || {}).forEach(([id, v]) => {
     if (series[id]) series[id][i] += v.q;
     const it = S.items[id];
-    (it?.bom || []).forEach(b => { if (series[b.itemId]) series[b.itemId][i] += v.q * b.qty; });  // component usage via BOM
+    if (it?.custom) Object.entries(SY.O.customParts(id, null, 1)).forEach(([k, q]) => { if (series[k]) series[k][i] += v.q * q; });
+    else (it?.bom || []).forEach(b => { if (series[b.itemId]) series[b.itemId][i] += v.q * b.qty; });  // component usage via BOM
   }));
   const res = {};
   Object.entries(series).forEach(([id, arr]) => { const pos = arr.map(x => Math.max(0, x)); res[id] = {avg: U.mean(pos), sd: U.std(pos), total: U.sum(pos), days: arr.length, series: pos}; });
@@ -59,7 +60,7 @@ C.sellableOnHand = itemId => U.sum(Object.values(S.locations).filter(l => l.sell
 C.policy = (itemId, opts = {}) => cached('pol' + itemId + JSON.stringify(opts), () => {
   const it = S.items[itemId]; if (!it) return null;
   const set = SY.settings();
-  const dem = C.demandAll(set.lookbackDays)[itemId] || {avg: 0, sd: 0};
+  const dem = it.custom ? {avg: 0, sd: 0} : (C.demandAll(set.lookbackDays)[itemId] || {avg: 0, sd: 0});  // made to order: no finished stock policy
   const fc = opts.useForecast && C.forecastDaily(itemId);
   const avg = fc != null && fc !== false ? fc : dem.avg;
   const sd = dem.sd;
@@ -89,6 +90,7 @@ C.policy = (itemId, opts = {}) => cached('pol' + itemId + JSON.stringify(opts), 
 /* availability & backorders */
 C.availability = itemId => {
   const it = S.items[itemId];
+  if (it?.custom) return {sellable: Infinity, alloc: C.allocated(itemId), atp: Infinity, back: 0, eta: null, source: 'Poured to order', custom: true};
   const sellable = C.sellableOnHand(itemId), alloc = C.allocated(itemId);
   const atp = sellable - alloc;
   const back = Math.max(0, -atp);
@@ -130,7 +132,7 @@ C.mrp = (opts = {}) => cached('mrp' + JSON.stringify(opts), () => {
       if (it.bom?.length) {
         if (opts.netFG) { if (fgLeft[it.id] == null) fgLeft[it.id] = Math.max(0, SY.onHand(it.id) + C.openWOQty(it.id)); const use = Math.min(fgLeft[it.id], rem); fgLeft[it.id] -= use; rem -= use; }
         parents.push({so: o.number, soId: o.id, itemId: it.id, qty: rem, due: o.dueDate, week: w});
-        it.bom.forEach(b => {
+        (it.custom ? Object.entries(SY.O.customParts(it.id, l.blend, 1)).map(([k, q]) => ({itemId: k, qty: q})) : it.bom).forEach(b => {
           const need = rem * b.qty; if (!need) return;
           ((gross[b.itemId] ||= [0, 0, 0, 0]))[w] += need;
           const fd = (firstDue[b.itemId] ||= [null, null, null, null]); if (!fd[w] || o.dueDate < fd[w]) fd[w] = o.dueDate < today ? today : o.dueDate;
