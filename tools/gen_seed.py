@@ -89,7 +89,7 @@ for code, name, desc, oc, pop, season in scents:
     add(f"SY-{code}", name, "finished", "ea", roll(b), PRICE, 2, None, "Candles", bom=b, scent=desc, size="12 oz",
         image=f"assets/products/SY-{code}.jpg")
 b = bom("CUSTOM")
-add("SY-CUSTOM", "Customizable", "finished", "ea", roll(b, OIL_OZ * avg_oil), PRICE, 1, None, "Candles", bom=b,
+add("SY-CUSTOM", "Customizable", "finished", "ea", roll(b, OIL_OZ * avg_oil), 30.0, 1, None, "Candles", bom=b,
     scent="Build-your-own blend of two scents", size="12 oz", custom=True, blendOz=OIL_OZ, image="assets/products/SY-CUSTOM.jpg")
 it_by = {i["id"]: i for i in items}
 
