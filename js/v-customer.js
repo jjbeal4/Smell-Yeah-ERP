@@ -10,7 +10,7 @@ SY.Login = {render(root) {
   root.innerHTML = `<div class="login"><div class="hero"><img src="assets/logo.jpg" alt="Smell Yeah! Candles — mountain and campfire badge logo"><h1 style="font-size:40px">Smell Yeah! ERP</h1>
       <p>Point of sale, inventory, production, purchasing, MRP and financials for a candle company that pours its own — all in one live system.</p></div>
     <div class="form"><div class="box">
-      ${!SY.db ? `<div class="card"><h2>Connecting…</h2><p class="muted">${SY.status.error === 'offline' ? 'This app needs to be opened on claude.ai while signed in, so it can reach its shared database.' : 'Opening the shared database.'}</p></div>`
+      ${!SY.db ? `<div class="card"><h2>Connecting…</h2><p class="muted">${SY.status.error === 'offline' ? (window.SY_BACKEND === 'none' ? 'The database isn’t configured yet: add the Supabase URL and anon key to js/config.js (see README).' : 'This app needs to be opened on claude.ai while signed in, so it can reach its shared database.') : 'Opening the shared database.'}</p></div>`
       : empty ? `<div class="card"><h2>Database is empty</h2><p class="muted">Load the starting data set: 27 items with barcodes, candle BOMs, 3 locations, 6 suppliers, 10 customers and 6 months of sales, purchasing and production history.</p>
         <button class="btn pri" data-seed style="width:100%">Load starting data</button><div data-prog class="small muted" style="margin-top:8px"></div></div>`
       : !ready ? `<div class="card"><h2>Loading data…</h2><p class="muted">${SY.status.slow ? 'Still waiting for the database. Check your connection.' : 'Just a moment.'}</p></div>`

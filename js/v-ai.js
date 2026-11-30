@@ -2,7 +2,7 @@
 {
 const SY = window.SY, U = SY.U, S = SY.state, UI = SY.UI, C = SY.C, O = SY.O, esc = U.esc;
 const getSample = async () => { try { return await (window.claude?.use?.('sample') ?? null); } catch { return null; } };
-const aiErr = e => ({not_granted: 'Claude access wasn’t allowed for this page. Reload and choose Allow to use AI features.', sampling_disabled: 'Claude isn’t available for this account.', rate_limited: 'Claude is busy or your usage limit was reached — try again in a minute.', invalid_json: 'Claude’s answer wasn’t in the expected format — try again.', cancelled: 'Stopped.'})[e?.code] || ('AI request failed' + (e?.code ? ` (${e.code})` : '') + ' — try again.');
+const aiErr = e => ({not_granted: 'AI isn’t available here (Claude access not allowed, or the website’s AI function isn’t set up).', sampling_disabled: 'Claude isn’t available for this account.', rate_limited: 'Claude is busy or your usage limit was reached — try again in a minute.', invalid_json: 'Claude’s answer wasn’t in the expected format — try again.', cancelled: 'Stopped.'})[e?.code] || ('AI request failed' + (e?.code ? ` (${e.code})` : '') + ' — try again.');
 
 /* ---------- weekly history & statistical baseline ---------- */
 const weeklyHistory = (weeks = 26) => {
@@ -59,7 +59,7 @@ UI.register('forecast', {title: 'AI Demand Forecast', sub: 'Statistical baseline
     const btn = document.querySelector('[data-gen]'); if (!btn) return;
     btn.onclick = async () => {
       const sample = await getSample();
-      if (!sample) { st.msg = 'AI isn’t available in this view (open the app on claude.ai while signed in).'; UI.render(true); return; }
+      if (!sample) { st.msg = 'AI isn’t available right now (on the website, check that the Supabase “ai” function and API key are set up).'; UI.render(true); return; }
       st.busy = true; st.msg = 'Sending 26 weeks of sales, open orders and the holiday calendar to Claude… this takes 20–60 seconds.'; UI.render(true);
       try {
         const items = Object.keys(wh.per).map(id => ({id, name: SY.item(id).name, price: SY.item(id).price, weekly_units_last_26: wh.per[id], baseline_next_8: holt(wh.per[id]).map(x => Math.round(x * 10) / 10), on_hand: SY.onHand(id)}));
@@ -123,7 +123,7 @@ const ask = async q => {
   const st = ch(); if (st.busy) return;
   const sample = await getSample();
   st.msgs.push({role: 'user', content: q});
-  if (!sample) { st.msgs.push({role: 'assistant', content: 'AI isn’t available in this view — open the app on claude.ai while signed in.'}); UI.render(true); return; }
+  if (!sample) { st.msgs.push({role: 'assistant', content: 'AI isn’t available right now — on the website, check that the Supabase “ai” function and API key are set up.'}); UI.render(true); return; }
   st.busy = true; const reply = {role: 'assistant', content: 'Thinking…'}; st.msgs.push(reply); UI.pending = false; UI.render(true);
   st.ctl = new AbortController();
   const turns = st.msgs.filter(m => m.role !== 'tool' && m !== reply).slice(-10).map(m => ({role: m.role, content: m.content}));

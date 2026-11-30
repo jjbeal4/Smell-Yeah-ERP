@@ -2,7 +2,7 @@
 
 Mini-ERP for **Smell Yeah! Candles**, a fictional men's candle company that pours its own candles in Provo, Utah. BYU supply chain team project.
 
-**Live app:** the published version runs as a Claude artifact (owner: JJ). It uses a shared real-time database, so every logged-in user sees changes instantly. This repo holds the source code.
+**Live website:** hosted on GitHub Pages, with data in Supabase (realtime, so every logged-in user sees changes instantly) and AI through a Supabase Edge Function that calls the Anthropic API. The same code also runs as a Claude artifact.
 
 ## Modules
 
@@ -32,6 +32,8 @@ Mini-ERP for **Smell Yeah! Candles**, a fictional men's candle company that pour
 index.html        app shell (loads everything below in order)
 dev.html          same app, but with a fake in-memory database for local testing
 css/app.css       all styling (brand colors are the variables at the top)
+js/config.js      Supabase URL + public key for the website
+js/backend.js     connects the app to Supabase (database, live updates, AI) when not running inside Claude
 js/core.js        database connection, live state, write helpers, seed loader
 js/calc.js        EVERY calculation (ROP, EOQ, MRP, P&L, turnover, scorecards, production metrics)
 js/ops.js         business transactions (sale, return, transfer, PO receipt, work order …)
@@ -41,6 +43,7 @@ js/main.js        startup
 data/seed.json    starting data (generated) — 27 items, BOMs, suppliers, customers, 6 months history
 vendor/           Chart.js, JsBarcode, ZXing (barcode reading)
 dev/mock.js       fake database used only by dev.html
+supabase/         setup.sql (database) and functions/ai (AI proxy)
 ```
 
 Rule of thumb: **numbers live in `calc.js`, actions live in `ops.js`, screens live in `v-*.js`.**
@@ -62,10 +65,23 @@ AI features show mock answers locally; they only call Claude in the live app.
 1. Edit the file on GitHub (pencil icon) or in a Codespace.
 2. Test it with `dev.html`.
 3. Commit with a short message describing the change.
-4. Tell JJ — the live app is republished from this repo by Claude.
+4. Commit to `main` — GitHub Pages updates the live website automatically within a minute or two.
+
+## Website setup (one time)
+
+1. **Supabase project** — create a free project at supabase.com.
+2. **Database** — Supabase → SQL Editor → New query → paste `supabase/setup.sql` → Run.
+3. **Connect the site** — Supabase → Project Settings → API: copy the Project URL and the anon / publishable key into `js/config.js`.
+4. **AI function** — Supabase → Edge Functions → Deploy a new function → Via editor → name it `ai` → paste `supabase/functions/ai/index.ts` → Deploy. Then Edge Functions → Secrets → add `ANTHROPIC_API_KEY` (from console.anthropic.com). Set a monthly spend limit in the Anthropic console.
+5. **Publish** — GitHub → Settings → Pages → Source: *Deploy from a branch*, branch `main`, folder `/ (root)` → Save. The site appears at `https://<username>.github.io/<repo>/`.
+6. Open the site → **Load starting data** → sign in.
+
+Security note: the database is open to the website and the in-app PINs are the only lock. Fine for a class demo with fake data — don't store real customer or payment information.
 
 ## Built with
 
 - **Claude (Anthropic)** — AI coding tool used to design the data model, write the code, generate the starting data, and test calculations
-- **Claude Artifacts database** — real-time shared document store (multi-user updates)
+- **Supabase** — PostgreSQL database with realtime updates (multi-user), plus an Edge Function for AI
+- **GitHub Pages** — website hosting
+- **Anthropic API (Claude)** — AI demand forecast and Ask the ERP
 - **Chart.js**, **JsBarcode**, **ZXing**
