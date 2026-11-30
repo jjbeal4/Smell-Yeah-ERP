@@ -71,6 +71,16 @@ UI.run = async (btn, fn, okMsg) => {
   finally { if (btn) btn.disabled = false; }
 };
 
+/* ---------- printing (works on the website; Claude's sandbox blocks it) ---------- */
+UI.print = (html, title = 'Smell Yeah!') => {
+  document.querySelector('.print-area')?.remove();
+  const d = document.createElement('div'); d.className = 'print-area';
+  d.innerHTML = `<div class="print-head"><img src="assets/logo-sm.jpg" alt=""><div><b>Smell Yeah! Candles</b><br><span>${title}</span></div></div>` + html;
+  document.body.append(d);
+  try { window.print(); } catch { UI.toast('Printing isn’t available here — use the website version.', 'bad'); }
+  setTimeout(() => d.remove(), 1000);
+};
+
 /* ---------- charts ---------- */
 const charts = new Map();
 UI.chart = (id, cfg) => {
