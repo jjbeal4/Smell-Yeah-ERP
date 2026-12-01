@@ -22,7 +22,7 @@ UI.icon = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 UI.kpi = (l, v, s = '', cls = '') => `<div class="card kpi ${cls}"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
 UI.badge = (t, k = '') => `<span class="badge ${k ? 'b-' + k : ''}">${esc(t)}</span>`;
 UI.status = st => UI.badge(st, {'Order Placed': 'info', 'Order Sent': 'info', Fulfilled: 'ok', Received: 'ok', Completed: 'ok', Closed: '', Cancelled: 'bad', Draft: '', Planned: 'warn', 'In Progress': 'ember',
-  Keep: 'ok', Watch: 'warn', Replace: 'bad', Expedite: 'bad', 'Order now': 'warn', Covered: 'ok'}[st] ?? '');
+  Keep: 'ok', Watch: 'warn', Replace: 'bad', Expedite: 'bad', 'Order now': 'warn', 'Pour now': 'warn', Covered: 'ok'}[st] ?? '');
 UI.table = (cols, rows, opts = {}) => {
   if (!rows.length) return `<div class="tw"><div class="empty">${opts.empty || 'Nothing here yet.'}</div></div>`;
   return `<div class="tw"><table class="${opts.cls || ''}"><thead><tr>${cols.map(c => `<th class="${c.n ? 'n' : ''}">${c.h}</th>`).join('')}</tr></thead><tbody>${
@@ -43,12 +43,12 @@ UI.toast = (msg, kind = '') => {
   const t = document.createElement('div'); t.className = 'toast ' + kind; t.textContent = msg;
   document.getElementById('toasts').append(t); setTimeout(() => t.remove(), kind === 'bad' ? 7000 : 4000);
 };
-UI.modal = ({title, body, foot = '', wide = false, onMount}) => {
+UI.modal = ({title, body, foot = '', wide = false, onMount, onClose}) => {
   const bg = document.createElement('div'); bg.className = 'modal-bg';
   bg.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true"><div class="modal-h"><h2>${title}</h2><button class="x" aria-label="Close">×</button></div><div class="modal-b">${body}</div>${foot ? `<div class="modal-f">${foot}</div>` : ''}</div>`;
   document.body.append(bg);
   let onKey;
-  const close = () => { document.removeEventListener('keydown', onKey); bg.remove(); UI.modalOpen = Math.max(0, (UI.modalOpen || 1) - 1); if (UI.pending) UI.refresh(); };
+  const close = () => { document.removeEventListener('keydown', onKey); try { onClose?.(); } catch {} bg.remove(); UI.modalOpen = Math.max(0, (UI.modalOpen || 1) - 1); if (UI.pending) UI.refresh(); };
   UI.modalOpen = (UI.modalOpen || 0) + 1;
   bg.querySelector('.x').onclick = close;
   onKey = e => { if (e.key === 'Escape' && bg === [...document.querySelectorAll('.modal-bg')].pop()) close(); };
@@ -149,25 +149,67 @@ UI.aiReadBarcode = async file => {
   return /^\d{8,14}$/.test(r?.code || '') ? r.code : null;
 };
 
-/* scanner dialog: photo (phone camera) or keyboard / USB scanner entry */
+/* scanner dialog: live camera (website), photo (fallback), or keyboard / USB scanner entry */
+let zxReader = null;
+const decodeCanvas = c => {
+  if (!window.ZXing) return null;
+  if (!zxReader) { const h = new Map(); h.set(ZXing.DecodeHintType.TRY_HARDER, true); h.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.EAN_8]); zxReader = new ZXing.MultiFormatReader(); zxReader.setHints(h); }
+  const lum = new ZXing.HTMLCanvasElementLuminanceSource(c);
+  for (const Bin of [ZXing.HybridBinarizer, ZXing.GlobalHistogramBinarizer]) { try { const r = zxReader.decode(new ZXing.BinaryBitmap(new Bin(lum))); if (r) return r.getText(); } catch {} }
+  return null;
+};
+const beep = () => { try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain(); o.frequency.value = 1320; g.gain.value = 0.08; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.09); setTimeout(() => a.close(), 300); } catch {} try { navigator.vibrate?.(60); } catch {} };
 UI.scan = ({title = 'Scan barcode', onCode, keepOpen = false, hint = ''} = {}) => {
-  const m = UI.modal({title, body: `
+  let stream = null, timer = null, last = '', lastAt = 0, detector = null;
+  const stop = () => { clearInterval(timer); timer = null; stream?.getTracks().forEach(t => t.stop()); stream = null; };
+  const m = UI.modal({title, onClose: stop, body: `
     <div class="stack">
       ${hint ? `<div class="note">${hint}</div>` : ''}
-      <label class="btn pri" style="min-height:64px;font-size:17px;cursor:pointer">${UI.icon('cam')} Take photo of barcode
+      <div class="cam" data-camwrap hidden><video data-video playsinline muted autoplay></video><div class="cam-guide"></div><div class="cam-msg" data-cammsg>Point the camera at a barcode</div></div>
+      <button class="btn pri" data-camstart style="min-height:56px;font-size:17px" hidden>${UI.icon('cam')} Start camera scanner</button>
+      <label class="btn" data-photo style="cursor:pointer">${UI.icon('cam')} Take a photo instead
         <input type="file" accept="image/*" capture="environment" hidden data-file></label>
-      <div class="muted small" style="text-align:center">On a phone this opens the camera. Fill most of the photo with the barcode.</div>
       <div><label for="scan-txt">Or type / use a USB scanner</label>
-      <form class="row" data-f><input id="scan-txt" inputmode="numeric" autocomplete="off" placeholder="Barcode or SKU" autofocus style="flex:1"><button class="btn dark">Add</button></form></div>
+      <form class="row" data-f><input id="scan-txt" inputmode="numeric" autocomplete="off" placeholder="Barcode or SKU" style="flex:1"><button class="btn dark">Add</button></form></div>
       <div data-out class="small"></div>
     </div>`});
   const out = m.$('[data-out]');
-  const handle = code => {
+  const handle = (code, fromCam) => {
+    const now = Date.now(); if (fromCam && code === last && now - lastAt < 1800) return; last = code; lastAt = now;
     const it = SY.byBarcode(code);
     if (!it) { out.innerHTML = `<span class="badge b-bad">No item with barcode ${esc(code)}</span>`; return; }
+    if (fromCam) beep();
     out.innerHTML = `<span class="badge b-ok">✓ ${esc(it.name)}</span>`;
+    const msg = m.$('[data-cammsg]'); if (msg) { msg.textContent = '✓ ' + it.name; msg.classList.add('hit'); setTimeout(() => { msg.classList.remove('hit'); msg.textContent = 'Point the camera at a barcode'; }, 1200); }
     onCode(it, code);
-    if (!keepOpen) setTimeout(m.close, 350);
+    if (!keepOpen) setTimeout(m.close, 400);
+  };
+  const startCam = async () => {
+    const video = m.$('[data-video]'), wrap = m.$('[data-camwrap]');
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}, width: {ideal: 1280}, height: {ideal: 720}}, audio: false});
+    } catch (e) { m.$('[data-camstart]').hidden = true; out.innerHTML = `<span class="badge b-warn">Camera not available here (${esc(e.name || 'blocked')}). Use a photo or type the number.</span>`; return; }
+    if (!document.body.contains(m.el)) { stop(); return; }
+    video.srcObject = stream; wrap.hidden = false; m.$('[data-camstart]').hidden = true;
+    await video.play().catch(() => {});
+    if ('BarcodeDetector' in window) { try { detector = new BarcodeDetector({formats: ['ean_13', 'code_128', 'upc_a', 'ean_8']}); } catch { detector = null; } }
+    const c = document.createElement('canvas'), g = c.getContext('2d', {willReadFrequently: true});
+    let busy = false;
+    timer = setInterval(async () => {
+      if (busy || !video.videoWidth) return; busy = true;
+      try {
+        let code = null;
+        if (detector) { const r = await detector.detect(video).catch(() => []); code = r[0]?.rawValue || null; }
+        if (!code) {
+          // centre band of the frame, where the guide box is
+          const vw = video.videoWidth, vh = video.videoHeight, cw = Math.round(vw * 0.9), ch = Math.round(vh * 0.6);
+          const sc = Math.min(1, 1000 / cw); c.width = Math.round(cw * sc); c.height = Math.round(ch * sc);
+          g.drawImage(video, (vw - cw) / 2, (vh - ch) / 2, cw, ch, 0, 0, c.width, c.height);
+          code = decodeCanvas(c);
+        }
+        if (code) handle(code, true);
+      } finally { busy = false; }
+    }, 220);
   };
   m.$('[data-f]').onsubmit = e => { e.preventDefault(); const v = m.$('#scan-txt').value.trim(); if (v) { handle(v); m.$('#scan-txt').value = ''; } };
   m.$('[data-file]').onchange = async e => {
@@ -179,6 +221,9 @@ UI.scan = ({title = 'Scan barcode', onCode, keepOpen = false, hint = ''} = {}) =
     else out.innerHTML = '<span class="badge b-bad">Couldn’t read that photo. Get closer, keep it flat and in focus, or type the number under the bars.</span>';
     e.target.value = '';
   };
+  const canCam = !!navigator.mediaDevices?.getUserMedia && window.isSecureContext;
+  if (canCam) { m.$('[data-camstart]').hidden = false; m.$('[data-camstart]').onclick = startCam; startCam(); }
+  else setTimeout(() => m.$('#scan-txt')?.focus(), 50);
   return m;
 };
 

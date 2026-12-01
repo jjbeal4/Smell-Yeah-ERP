@@ -250,8 +250,9 @@ UI.itemForm = itemForm;
 /* ================= BARCODES ================= */
 UI.register('barcodes', {title: 'Barcode Labels', sub: 'Every item carries an EAN-13 barcode · print these and stick them on jars and bins', icon: 'barcode',
   onScan: it => UI.itemCard(it),
+  after(el) { el.querySelector('[data-printlabels]').onclick = () => UI.print(`<div class="plabels">${SY.itemsList().map(i => `<div class="plabel">${i.image ? `<img src="${i.image}" alt="">` : ''}<div><b>${esc(i.name)}</b>${UI.barcodeSVG(i.barcode, {height: 50, width: 2})}<span>${i.sku} · ${U.money(i.price)}</span></div></div>`).join('')}</div>`, 'Barcode labels'); },
   render() {
-    return `<div class="note" style="margin-bottom:14px">Test any label: tap <b>Scan</b> (top right), take a photo of the printed code, and the item pops up. The printable sheet for the demo is in the team’s Google Doc; these on-screen labels scan too.</div>
+    return `<div class="row" style="margin-bottom:14px"><div class="note" style="flex:1">Test any label: tap <b>Scan</b> (top right) and point your phone camera at a printed code. The item pops up with a beep. Print these labels and tape them to jars and bins.</div><button class="btn pri" data-printlabels>Print all labels</button></div>
       <div class="labels">${SY.itemsList().map(i => `<div class="label">${i.image ? UI.thumb(i, 'thumb sm') : ''}${UI.barcodeSVG(i.barcode)}<b>${esc(i.name)}</b><span class="small" style="color:#555">${i.sku} · ${U.money(i.price)}</span></div>`).join('')}</div>`;
   }});
 

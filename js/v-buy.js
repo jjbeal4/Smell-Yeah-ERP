@@ -177,23 +177,31 @@ UI.register('replenish', {title: 'Replenishment', sub: 'Reorder points with lead
 const p0 = set => set.reviewPeriodDays || 14;
 
 /* ================= MRP ================= */
-const mr = () => UI.vs('mrp', {netFG: false, lot: 'L4L', showAll: false});
+const mr = () => UI.vs('mrp', {netFG: false, lot: 'L4L', showAll: false, levels: 1});
 UI.register('mrp', {title: 'Material Requirements Planning', sub: 'Confirmed sales orders × BOM → component requirements − on hand − open POs = what to order and when', icon: 'mrp', nav: 'MRP',
   render() {
     const st = mr(), r = C.mrp(st);
     const cell = w => `<div>${w.gross ? `Need ${U.num(w.gross, 1)}` : '<span class="muted">—</span>'}</div>${w.receipts ? `<div class="muted">PO in +${U.num(w.receipts, 1)}</div>` : ''}<div class="muted">Proj ${U.num(w.end, 1)}</div>${w.planned ? `<div class="plan">Order ${U.num(w.planned)} by ${U.fmtShort(w.orderBy)}</div>` : ''}`;
+    const pcell = w => `<div>${w.gross ? `Demand ${U.num(w.gross)}` : '<span class="muted">—</span>'}</div>${w.receipts ? `<div class="muted">WO in +${U.num(w.receipts)}</div>` : ''}<div class="muted">Proj ${U.num(w.end)}</div>${w.planned ? `<div class="plan">Pour ${U.num(w.planned)} by ${U.fmtShort(w.orderBy)}</div>` : ''}`;
+    const two = st.levels === 2;
+    const wkHead = (w, i) => `Week ${i + 1}<div class="small" style="font-weight:400">${U.fmtShort(w.start)}–${U.fmtShort(w.end)}</div>`;
     return `<div class="grid g4" style="margin-bottom:14px">${UI.kpi('Confirmed orders in horizon', new Set(r.parents.map(p => p.so)).size, `${U.fmtShort(r.weeks[0].start)} – ${U.fmtShort(r.horizonEnd)}`)}
-      ${UI.kpi('Candles to build', U.num(U.sum(r.parents, p => p.qty)), st.netFG ? 'after using finished stock' : 'gross (per BOM explosion)')}
+      ${two ? UI.kpi('Candles to pour', U.num(U.sum(r.prodPlan, x => x.totalPlanned)), `after ${U.num(U.sum(r.parents, p => p.qty))} ordered − candles on hand − open production`) : UI.kpi('Candles to build', U.num(U.sum(r.parents, p => p.qty)), st.netFG ? 'after using finished stock' : 'gross (per BOM explosion)')}
       ${UI.kpi('Components to order', r.rows.filter(x => x.totalPlanned > 0).length, `${r.rows.filter(x => x.status === 'Expedite').length} need expediting`, 'accent')}
       ${UI.kpi('Planned purchase value', U.money(U.sum(r.rows, x => x.totalPlanned * x.it.avgCost), 0), 'at current average cost')}</div>
-    <div class="toolbar"><label class="row" style="margin:0;color:var(--ink)"><input type="checkbox" data-o="netFG" ${st.netFG ? 'checked' : ''} style="width:20px;min-height:20px"> Use finished candles on hand first</label>
+    <div class="toolbar"><div class="seg">${[[1, 'Single-level (orders × BOM)'], [2, 'Two-level (plan pours first)']].map(([k, l]) => `<button data-lv="${k}" class="${st.levels === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${two ? '' : `<label class="row" style="margin:0;color:var(--ink)"><input type="checkbox" data-o="netFG" ${st.netFG ? 'checked' : ''} style="width:20px;min-height:20px"> Use finished candles on hand first</label>`}
       <label class="row" style="margin:0;color:var(--ink)"><input type="checkbox" data-o="showAll" ${st.showAll ? 'checked' : ''} style="width:20px;min-height:20px"> Show all components</label>
       <div class="seg">${[['L4L', 'Lot-for-lot'], ['EOQ', 'Round up to EOQ']].map(([k, l]) => `<button data-lot="${k}" class="${st.lot === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <span style="flex:1"></span><button class="btn pri" data-po ${r.rows.some(x => x.totalPlanned) ? '' : 'disabled'}>Create POs for planned orders</button></div>
     <div class="card" style="margin-bottom:14px"><h3>Independent demand (parents on confirmed sales orders)</h3>
-      ${UI.table([{h: 'Sales order', f: p => 'SO-' + p.so}, {h: 'Customer', f: p => esc(S.customers[S.salesOrders[p.soId]?.customerId]?.name)}, {h: 'Candle (parent)', f: p => esc(SY.item(p.itemId).name)}, {h: 'Qty to build', n: 1, f: p => p.qty}, {h: 'Due', f: p => U.fmtShort(p.due)}, {h: 'Week', f: p => 'Week ' + (p.week + 1)}], r.parents, {empty: 'No confirmed sales orders due in the next 4 weeks.'})}</div>
+      ${UI.table([{h: 'Sales order', f: p => 'SO-' + p.so}, {h: 'Customer', f: p => esc(S.customers[S.salesOrders[p.soId]?.customerId]?.name)}, {h: 'Candle (parent)', f: p => esc(SY.item(p.itemId).name)}, {h: two ? 'Qty ordered' : 'Qty to build', n: 1, f: p => p.qty}, {h: 'Due', f: p => U.fmtShort(p.due)}, {h: 'Week', f: p => 'Week ' + (p.week + 1)}], r.parents, {empty: 'No confirmed sales orders due in the next 4 weeks.'})}</div>
+    ${two ? `<div class="card" style="margin-bottom:14px"><div class="card-h"><h3>Level 1 · Planned production (finished candles)</h3><button class="btn pri sm" data-wo ${r.prodPlan.some(x => x.totalPlanned) ? '' : 'disabled'}>Create production orders for planned pours</button></div>
+      ${UI.table([{h: 'Candle', f: x => `<b>${esc(x.it.name)}</b><div class="small muted">On hand ${U.num(x.onHand)} · production lead time ${x.L}d</div>`}, ...r.weeks.map((w, i) => ({h: wkHead(w, i), cls: 'wk', f: x => pcell(x.weeks[i])})),
+        {h: 'Total to pour', n: 1, f: x => x.totalPlanned ? `<b class="plan">${U.num(x.totalPlanned)}</b>` : '—'}, {h: 'Status', f: x => UI.status(x.status)}], r.prodPlan, {cls: 'mrp', empty: 'Finished candles on hand and open production cover every confirmed order.'})}
+      <p class="small muted" style="margin:8px 0 0">Demand = candles on confirmed orders · WO in = open production orders due that week · Pour by = due date − production lead time. Each planned pour then needs its components on its pour date ↓</p></div><h3>Level 2 · Components</h3>` : ''}
     ${UI.table([{h: 'Component', f: x => `<b>${esc(x.it.name)}</b><div class="small muted">On hand ${UI.qtyFmt(x.onHand, x.it)} · LT ${x.L}d · ${esc(x.supplier?.name || '')}</div>`},
-      ...r.weeks.map((w, i) => ({h: `Week ${i + 1}<div class="small" style="font-weight:400">${U.fmtShort(w.start)}–${U.fmtShort(w.end)}</div>`, cls: 'wk', f: x => cell(x.weeks[i])})),
+      ...r.weeks.map((w, i) => ({h: wkHead(w, i), cls: 'wk', f: x => cell(x.weeks[i])})),
       {h: 'Total to order', n: 1, f: x => x.totalPlanned ? `<b class="plan">${UI.qtyFmt(x.totalPlanned, x.it)}</b>` : '—'}, {h: 'Status', f: x => UI.status(x.status)}], r.rows, {cls: 'mrp', click: 1, key: x => x.it.id, empty: 'No component requirements in the next 4 weeks.'})}
     <p class="small muted">Per week: Need = gross requirement · PO in = open purchase-order receipts expected that week · Proj = projected on hand at week end · Order = net requirement (planned order) with order-by date = requirement date − component lead time. Click a row to see which orders drive it.</p>`;
   },
@@ -201,8 +209,13 @@ UI.register('mrp', {title: 'Material Requirements Planning', sub: 'Confirmed sal
     const st = mr();
     el.querySelectorAll('[data-o]').forEach(i => i.onchange = () => { st[i.dataset.o] = i.checked; UI.pending = false; UI.render(true); });
     el.querySelectorAll('[data-lot]').forEach(b => b.onclick = () => { st.lot = b.dataset.lot; UI.render(true); });
+    el.querySelectorAll('[data-lv]').forEach(b => b.onclick = () => { st.levels = +b.dataset.lv; UI.render(true); });
+    el.querySelector('[data-wo]') && (el.querySelector('[data-wo]').onclick = e => UI.run(e.currentTarget, async () => {
+      let n = 0; for (const x of C.mrp(st).prodPlan) for (const w of x.weeks) if (w.planned) { await O.createWO({itemId: x.it.id, qty: w.planned, dueDate: w.reqDate, notes: 'From MRP for ' + x.peg.join(', ')}); n++; }
+      return n;
+    }, n => `${n} production order(s) created — MRP now counts them as scheduled pours`));
     el.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => { const x = C.mrp(st).rows.find(r => r.it.id === tr.dataset.k);
-      UI.modal({title: 'Pegging · ' + esc(x.it.name), body: UI.table([{h: 'Sales order', f: p => 'SO-' + p.so}, {h: 'Parent', f: p => esc(p.parent)}, {h: 'Component qty', n: 1, f: p => UI.qtyFmt(p.qty, x.it)}, {h: 'Due', f: p => U.fmtShort(p.due)}], x.peg, {empty: 'No demand in horizon.'})}); });
+      UI.modal({title: 'Pegging · ' + esc(x.it.name), body: UI.table([{h: 'Driven by', f: p => typeof p.so === 'number' ? 'SO-' + p.so : esc(p.so)}, {h: 'Parent', f: p => esc(p.parent)}, {h: 'Component qty', n: 1, f: p => UI.qtyFmt(p.qty, x.it)}, {h: 'Due', f: p => U.fmtShort(p.due)}], x.peg, {empty: 'No demand in horizon.'})}); });
     el.querySelector('[data-po]').onclick = e => UI.run(e.currentTarget, async () => {
       const r = C.mrp(st), bySup = {};
       r.rows.filter(x => x.totalPlanned > 0).forEach(x => (bySup[x.it.supplierId] ||= []).push({itemId: x.it.id, qty: Math.ceil(x.totalPlanned), unitCost: x.it.avgCost}));
