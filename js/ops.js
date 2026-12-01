@@ -87,7 +87,7 @@ O.customParts = (itemId, blend, qty) => {
 
 /* ---------- Returns & exchanges ---------- */
 // returns: [{itemId, qty, price, unitCost, reason, disposition:'restock'|'scrap'}], exchange: [{itemId, qty, price}]
-O.returnOrExchange = async ({origId = null, locId, returns, exchange = [], customerId = null, payment = 'Card'}) => {
+O.returnOrExchange = async ({origId = null, locId, returns, exchange = [], customerId = null, payment = 'Card', channel = 'POS', rmaId = null}) => {
   if (!returns.length) err('Add at least one item being returned.');
   for (const l of exchange) { const have = SY.qty(l.itemId, locId); if (l.qty > have) err(`Only ${have} of ${SY.item(l.itemId).name} at ${SY.loc(locId).name} for the exchange.`); }
   const set = SY.settings(), rate = +set.taxRate || 0;
@@ -107,7 +107,7 @@ O.returnOrExchange = async ({origId = null, locId, returns, exchange = [], custo
   const tax = U.r2(net * rate);
   const number = SY.nextNumber('sales', 30000);
   const id = (exchange.length ? 'X-' : 'RT-') + number;
-  const doc = {number, type: exchange.length ? 'exchange' : 'return', at: U.now(), locId, customerId: customerId ?? orig?.customerId ?? null, channel: 'POS',
+  const doc = {number, type: exchange.length ? 'exchange' : 'return', at: U.now(), locId, customerId: customerId ?? orig?.customerId ?? null, channel, rmaId,
     payment, staff: SY.who(), origId, lines, subtotal: net, discount: 0, tax, total: U.r2(net + tax), cogs: U.r2(U.sum(lines, l => l.cogs))};
   await SY.set('sales', id, doc);
   for (const l of retLines) {
@@ -118,6 +118,48 @@ O.returnOrExchange = async ({origId = null, locId, returns, exchange = [], custo
   if (orig) await SY.update('sales', origId, {returned: [...(orig.returned || []), id]});
   return {id, ...doc};
 };
+
+/* ---------- Customer return / exchange requests (RMA) ----------
+   Customer asks online → brings the item to the store → staff inspects and processes it.
+   Processing runs the same return/exchange logic as the register: stock back in (or scrapped), revenue & cost reversed. */
+O.QUALITY_REASONS = ['Quality – won’t stay lit / tunneling', 'Quality – cracked or chipped jar', 'Quality – weak scent throw', 'Quality – soot / smoke'];
+O.RETURN_REASONS = [...O.QUALITY_REASONS, 'Wrong item', 'Unwanted gift', 'Changed mind'];
+O.RETURN_DAYS = 30;
+// units of each order line that can still be returned (picked up, not already returned or requested)
+O.returnable = soId => { const o = S.salesOrders[soId]; if (!o) return [];
+  const open = Object.values(S.rmas).filter(r => r.soId === soId && r.status !== 'Declined' && r.status !== 'Cancelled');
+  return o.lines.map((l, idx) => ({idx, itemId: l.itemId, blend: l.blend, max: Math.max(0, (l.fulfilled || 0) - U.sum(open, r => U.sum(r.lines.filter(x => x.idx === idx), x => x.qty)))})); };
+O.createRMA = async ({soId, type, locId, lines, note = ''}) => {
+  const o = S.salesOrders[soId]; if (!o) err('Order not found.');
+  lines = lines.filter(l => l.qty > 0); if (!lines.length) err('Pick at least one item to send back.');
+  const can = O.returnable(soId);
+  for (const l of lines) { const c = can.find(x => x.idx === l.idx); if (!c || l.qty > c.max) err(`You can return up to ${c?.max || 0} of ${SY.item(l.itemId).name}.`); if (!l.reason) err('Pick a reason for each item.'); if (type === 'exchange' && !l.replaceWith) err('Pick a replacement candle for each item.'); }
+  const number = SY.nextNumber('rmas', 500), id = 'RMA-' + number;
+  const doc = {number, soId, customerId: o.customerId, type, locId: locId || o.locId, note, status: 'Requested', createdAt: U.now(),
+    lines: lines.map(l => ({idx: l.idx, itemId: l.itemId, qty: +l.qty, reason: l.reason, quality: O.QUALITY_REASONS.includes(l.reason), ...(o.lines[l.idx]?.blend ? {blend: o.lines[l.idx].blend} : {}), ...(type === 'exchange' ? {replaceWith: l.replaceWith} : {})})),
+    history: [{status: 'Requested', at: U.now(), by: S.customers[o.customerId]?.name || 'Customer'}]};
+  await SY.set('rmas', id, doc);
+  return {id, ...doc};
+};
+// dispositions: {lineIndexInRma: 'restock' | 'studio' | 'scrap'}
+O.processRMA = async (id, disp = {}) => {
+  const r = S.rmas[id]; if (!r || r.status !== 'Requested') err('This return was already handled.');
+  const o = S.salesOrders[r.soId], sales = (o.saleIds || [o.saleId]).filter(Boolean).map(x => [x, S.sales[x]]).filter(([, s]) => s);
+  const groups = {};   // original sale id -> {returns, exchange}
+  r.lines.forEach((l, i) => {
+    const hit = sales.find(([, s]) => s.lines.some(x => x.itemId === l.itemId && x.qty > 0)) || [null];
+    const g = groups[hit[0] || ''] ||= {returns: [], exchange: []};
+    const d = disp[i] || (SY.item(l.itemId)?.custom ? 'scrap' : l.quality ? 'studio' : 'restock');
+    g.returns.push({itemId: l.itemId, qty: l.qty, price: o.lines[l.idx]?.price, reason: l.reason, quality: l.quality, disposition: d === 'scrap' ? 'scrap' : 'restock', restockLoc: d === 'studio' ? 'STU' : r.locId});
+    if (r.type === 'exchange') { const ol = hit[1]?.lines.find(x => x.itemId === l.itemId && x.qty > 0); g.exchange.push({itemId: l.replaceWith, qty: l.qty, price: U.r2(ol ? ol.revenue / ol.qty : SY.item(l.replaceWith).price)}); }
+  });
+  const done = [];
+  for (const [orig, g] of Object.entries(groups)) done.push(await O.returnOrExchange({origId: orig || null, locId: r.locId, returns: g.returns, exchange: g.exchange, customerId: r.customerId, payment: 'Original payment', channel: 'Online return', rmaId: id}));
+  await SY.update('rmas', id, {status: 'Completed', resultIds: done.map(x => x.id), processedAt: U.now(), dispositions: r.lines.map((l, i) => disp[i] || null),
+    history: [...(r.history || []), {status: 'Completed', at: U.now(), by: SY.who()}]});
+  return done;
+};
+O.setRMAStatus = async (id, status, by) => { const r = S.rmas[id]; await SY.update('rmas', id, {status, history: [...(r.history || []), {status, at: U.now(), by: by || SY.who()}]}); };
 
 /* ---------- Inventory ---------- */
 /* multi-line transfer document (TR-####) with a printable slip */

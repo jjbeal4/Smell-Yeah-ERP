@@ -36,7 +36,7 @@ U.store = {
 
 /* ---------- live state ---------- */
 const COLS = ['items', 'stock', 'locations', 'suppliers', 'customers', 'staff', 'history', 'purchaseOrders',
-  'productionOrders', 'salesOrders', 'sales', 'moves', 'config', 'forecasts', 'counts', 'transfers'];
+  'productionOrders', 'salesOrders', 'sales', 'moves', 'config', 'forecasts', 'counts', 'transfers', 'rmas'];
 const S = SY.state = {}; COLS.forEach(c => S[c] = {});
 SY.status = {ready: false, connected: false, error: null, loaded: new Set(), canWrite: true};
 const listeners = new Set();
@@ -159,7 +159,7 @@ SY.loadSeed = async (onProgress = () => {}) => {
   (data.counts || []).forEach(x => jobs.push(['counts', x.id, x]));
   // clear transactional collections
   const wipe = [];
-  ['sales', 'moves', 'forecasts', 'history', 'purchaseOrders', 'productionOrders', 'salesOrders', 'counts', 'transfers'].forEach(c => Object.keys(S[c]).forEach(id => wipe.push([c, id])));
+  ['sales', 'moves', 'forecasts', 'history', 'purchaseOrders', 'productionOrders', 'salesOrders', 'counts', 'transfers', 'rmas'].forEach(c => Object.keys(S[c]).forEach(id => wipe.push([c, id])));
   // remove old products and their stock that are no longer in the starting data
   const keep = new Set(jobs.map(([c, id]) => c + '/' + id));
   ['items', 'stock'].forEach(c => Object.keys(S[c]).forEach(id => { if (!keep.has(c + '/' + id)) wipe.push([c, id]); }));
