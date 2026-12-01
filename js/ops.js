@@ -92,6 +92,14 @@ O.returnOrExchange = async ({origId = null, locId, returns, exchange = [], custo
   for (const l of exchange) { const have = SY.qty(l.itemId, locId); if (l.qty > have) err(`Only ${have} of ${SY.item(l.itemId).name} at ${SY.loc(locId).name} for the exchange.`); }
   const set = SY.settings(), rate = +set.taxRate || 0;
   const orig = origId ? S.sales[origId] : null;
+  if (orig) { // never refund more than was sold on this receipt, counting earlier returns of it
+    const prev = (orig.returned || []).map(x => S.sales[x]).filter(Boolean);
+    for (const r of returns) {
+      const sold = U.sum(orig.lines.filter(l => l.itemId === r.itemId && l.qty > 0), l => l.qty);
+      const back = U.sum(prev.flatMap(p => p.lines.filter(l => l.itemId === r.itemId && l.qty < 0)), l => -l.qty) + U.sum(returns.filter(x => x !== r && x.itemId === r.itemId), x => x.qty);
+      if (r.qty > sold - back) err(sold - back > 0 ? `Receipt #${orig.number} only has ${sold - back} more ${SY.item(r.itemId).name} that can be returned (${back} already returned).` : `${SY.item(r.itemId).name} on receipt #${orig.number} was already returned.`);
+    }
+  }
   const retLines = returns.map(r => {
     const it = SY.item(r.itemId);
     const ol = orig?.lines.find(x => x.itemId === r.itemId);
