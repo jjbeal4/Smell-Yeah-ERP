@@ -284,6 +284,7 @@ for i, (f, l) in enumerate(names, 1):
                       "phone": f"801-555-{1200+i*7:04d}", "pin": f"{1000 + i*111 % 9000:04d}"[-4:], "city": random.choice(["Provo", "Orem", "Lehi", "Springville", "American Fork"]),
                       "since": iso(HIST_START - dt.timedelta(days=random.randint(10, 400)))})
 customers[0]["pin"] = "1234"
+for k, c in enumerate(customers): c["rewardsStart"] = [85, 240, 40, 130, 15, 310, 60, 95, 175, 20][k % 10]
 
 # ---------------- Sales orders (open = MRP demand) ----------------
 sos = []

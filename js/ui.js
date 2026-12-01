@@ -32,7 +32,19 @@ UI.table = (cols, rows, opts = {}) => {
 UI.itemOptions = (pred = () => true, sel = '') => SY.itemsList(pred).map(i => `<option value="${i.id}" ${i.id === sel ? 'selected' : ''}>${esc(i.name)} (${i.sku})</option>`).join('');
 UI.locOptions = (sel = '', pred = () => true) => SY.locList().filter(pred).map(l => `<option value="${l.id}" ${l.id === sel ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
 UI.supOptions = (sel = '') => Object.values(S.suppliers).sort((a, b) => a.name.localeCompare(b.name)).map(s => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
-UI.custOptions = (sel = '') => `<option value="">Walk-in customer</option>` + Object.values(S.customers).sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+UI.custOptions = (sel = '') => `<option value="">Walk-in customer</option>` + Object.values(S.customers).sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}${c.guest ? ' (guest)' : ''}</option>`).join('');
+/* promo code + rewards widgets (POS and online shop) */
+UI.promoBox = (key, val = '') => { const pct = SY.O.promoPct(val);
+  return `<div style="margin:10px 0"><label for="${key}-promo">Promo code</label><div class="row" style="flex-wrap:nowrap"><input id="${key}-promo" value="${esc(val)}" placeholder="CANDLES10" autocomplete="off" autocapitalize="characters" style="flex:1;text-transform:uppercase"><button type="button" class="btn sm" data-promo-apply="${key}">${val && pct ? 'Remove' : 'Apply'}</button></div>
+    ${val ? (pct ? `<div class="small" style="color:var(--ok);margin-top:4px">✓ ${esc(val.toUpperCase())} applied — ${pct}% off</div>` : `<div class="small" style="color:var(--bad);margin-top:4px">“${esc(val)}” isn’t a valid promo code.</div>`) : ''}</div>`; };
+UI.promoWire = (el, key, cb) => { const i = el.querySelector('#' + key + '-promo'), b = el.querySelector(`[data-promo-apply="${key}"]`); if (!i || !b) return;
+  b.onclick = () => cb(b.textContent === 'Remove' ? '' : i.value.trim()); i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); cb(i.value.trim()); } }; };
+UI.rewardsBox = (cid, n, key, maxDollars = Infinity) => { const c = S.customers[cid]; if (!c || c.guest) return '';
+  const pt = SY.O.points(cid), R = SY.O.REWARD, can = Math.min(pt.rewards, Math.floor(maxDollars / R.value)), pctBar = Math.round(((pt.balance % R.per) / R.per) * 100);
+  return `<div class="rewards"><div class="row between"><b>★ Smell Yeah! Rewards</b><span><b>${pt.balance}</b> pts</span></div>
+    <div class="rbar"><span style="width:${pctBar}%"></span></div><div class="small muted">${pt.toNext} pts to your next $${R.value} reward · 1 pt per $1 · ${R.per} pts = $${R.value} off</div>
+    ${pt.rewards ? `<div class="row" style="margin-top:6px"><label for="${key}-rw" style="margin:0">Use rewards</label><select id="${key}-rw" style="width:auto">${Array.from({length: can + 1}, (_, k) => `<option value="${k}" ${k === n ? 'selected' : ''}>${k ? `${k * R.per} pts → $${k * R.value} off` : 'Not this time'}</option>`).join('')}</select></div>` : ''}</div>`; };
+UI.rewardsWire = (el, key, cb) => { const s = el.querySelector('#' + key + '-rw'); if (s) s.onchange = () => cb(+s.value); };
 /* open a scanned document code: receipts (R-/RT-/X-), sales orders / pickup codes (SO-) */
 UI.openDoc = code => {
   code = String(code).trim().toUpperCase();
@@ -263,7 +275,7 @@ UI.closeMenu = () => { document.querySelector('.rail')?.classList.remove('open')
 
 UI.refresh = () => {
   const a = document.activeElement;
-  if (a && a.closest?.('#main') && a.matches('input,textarea,select')) { UI.pending = true; return; }
+  if (a && a.closest?.('#main, .cust-main') && a.matches('input,textarea,select')) { UI.pending = true; return; }
   UI.pending = false; UI.render(true);
 };
 document.addEventListener('focusout', () => setTimeout(() => { if (UI.pending) UI.refresh(); }, 250));
@@ -283,7 +295,8 @@ UI.groups = [['Overview', ['dashboard']], ['Sell', ['pos', 'orders', 'returns']]
 
 UI.render = (soft) => {
   const root = document.getElementById('root');
-  if (!SY.session) return SY.Login.render(root);
+  const ready = (SY.status.ready || Object.keys(S.items).length > 0) && Object.keys(S.items).length > 0;
+  if (!SY.session) return SY.staffLogin || !SY.db || !ready ? SY.Login.render(root) : SY.Portal.render(root, soft);
   if (SY.session.customer) return SY.Portal.render(root, soft);
   let id = (location.hash || '').slice(1); if (!UI.views[id] || (window.SY_AI_OFF && UI.views[id].ai)) id = 'dashboard';
   const denied = !UI.can(id);
