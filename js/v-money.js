@@ -31,12 +31,14 @@ UI.register('finance', {title: 'Financials', sub: 'Profit & loss, inventory valu
       Beginning value is rolled back through the inventory ledger: today’s value − net value of every logged movement in the window (${U.money(tv.received, 0)}). Prior-POS history has no ledger, so for that period the system uses today’s value.</div>
       <h3 style="margin-top:14px">By item (annualized usage at cost ÷ current value)</h3>${UI.table([{h: 'Item', f: r => esc(r.it.name)}, {h: 'Value on hand', n: 1, f: r => U.money(r.value)}, {h: 'Annual usage at cost', n: 1, f: r => U.money(r.annualCogs, 0)}, {h: 'Turns / yr', n: 1, f: r => `<b>${r.turns.toFixed(1)}</b>`}, {h: 'Days on hand', n: 1, f: r => isFinite(r.dos) ? Math.round(r.dos) : '∞'}, {h: '', f: r => r.turns < 3 ? UI.badge('Slow', 'warn') : r.turns > 15 ? UI.badge('Fast', 'ok') : ''}], tv.byItem.filter(r => r.value > 0).sort((a, b) => a.turns - b.turns))}`;
     return `<div class="grid g4" style="margin-bottom:14px">${UI.kpi('Net sales', U.money(p.netSales, 0), `${U.num(p.units)} units`, 'accent')}${UI.kpi('Gross margin', U.pct(p.gm), `Gross profit ${U.money(p.gp, 0)}`)}${UI.kpi('Net operating income', U.money(p.noi, 0), U.pct(p.noi / p.netSales) + ' of sales')}${UI.kpi('Inventory turnover', tv.turns.toFixed(1) + '×', `${Math.round(tv.dio)} days on hand · value ${U.money(val.total, 0)}`)}</div>
-      <div class="tabs">${[['pnl', 'Profit & loss'], ['val', 'Inventory valuation'], ['turn', 'Inventory turnover']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      ${st.tab === 'pnl' ? `<div class="toolbar">${rangeBar(st, 'fn')}</div><div class="grid g-side">${pnl}<div class="card"><h3>Monthly results</h3><div class="fig lg"><canvas id="ch-pl"></canvas></div></div></div>` : st.tab === 'val' ? valT : turnT}`;
+      <div class="tabs">${[['pnl', 'Profit & loss'], ['margin', 'Margin by product'], ['val', 'Inventory valuation'], ['turn', 'Inventory turnover'], ['ap', 'Accounts payable']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${st.tab === 'pnl' ? `<div class="toolbar">${rangeBar(st, 'fn')}<span style="flex:1"></span>${UI.csvBtn('pnl')}</div><div class="grid g-side">${pnl}<div class="card"><h3>Monthly results</h3><div class="fig lg"><canvas id="ch-pl"></canvas></div></div></div>`
+        : st.tab === 'margin' ? marginT(st) : st.tab === 'ap' ? apT() : `<div class="row end" style="margin-bottom:10px">${UI.csvBtn(st.tab)}</div>` + (st.tab === 'val' ? valT : turnT)}`;
   },
   after(el) {
     const st = fs();
     el.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { st.tab = b.dataset.tab; UI.render(true); });
+    if (st.tab === 'margin') bindRange(el, st, 'mg');
     if (st.tab !== 'pnl') return;
     bindRange(el, st, 'fn');
     const months = []; let d = histStart().slice(0, 7) + '-01';
@@ -47,6 +49,22 @@ UI.register('finance', {title: 'Financials', sub: 'Profit & loss, inventory valu
       {type: 'line', label: 'Net operating income', data: ps.map(p => U.r2(p.noi)), borderColor: UI.col.espresso, backgroundColor: UI.col.espresso, tension: .3}]},
       options: {scales: {y: {ticks: {callback: v => '$' + (Math.abs(v) >= 1000 ? v / 1000 + 'k' : v)}}}}});
   }});
+
+const marginT = st => {
+  const r = C.salesReport(st.from, st.to), rows = r.top;
+  const tot = {q: U.sum(rows, x => x.q), rev: U.sum(rows, x => x.rev), cogs: U.sum(rows, x => x.cogs)};
+  return `<div class="toolbar">${rangeBar(st, 'mg')}<span style="flex:1"></span>${UI.csvBtn('margin-by-product')}</div>` + UI.table([{h: 'Product', f: x => `<b>${esc(x.it.name)}</b>`}, {h: 'Units', n: 1, f: x => U.num(x.q)}, {h: 'Net sales', n: 1, f: x => U.money(x.rev)}, {h: 'Avg price', n: 1, f: x => U.money(x.q ? x.rev / x.q : 0)}, {h: 'COGS', n: 1, f: x => U.money(x.cogs)}, {h: 'Unit cost', n: 1, f: x => U.money(x.q ? x.cogs / x.q : 0)},
+    {h: 'Gross profit', n: 1, f: x => `<b>${U.money(x.gp)}</b>`}, {h: 'Margin', n: 1, f: x => U.pct(x.rev ? x.gp / x.rev : 0)}, {h: 'Share of profit', f: x => `<div class="bar" style="width:110px"><i style="width:${Math.round(100 * x.gp / Math.max(1, rows[0] ? Math.max(...rows.map(y => y.gp)) : 1))}%"></i></div>`}],
+    rows.slice().sort((a, b) => b.gp - a.gp), {foot: `<td>Total</td><td class="n">${U.num(tot.q)}</td><td class="n">${U.money(tot.rev)}</td><td></td><td class="n">${U.money(tot.cogs)}</td><td></td><td class="n">${U.money(tot.rev - tot.cogs)}</td><td class="n">${U.pct(tot.rev ? (tot.rev - tot.cogs) / tot.rev : 0)}</td><td></td>`});
+};
+const apT = () => {
+  const bills = Object.values(S.suppliers).flatMap(s => (C.scorecard(s.id)?.bills || []).map(b => ({...b, s}))).sort((a, b) => (a.due > b.due ? 1 : -1));
+  const buckets = [['Overdue', b => b.overdue], ['Due in 0–7 days', b => !b.overdue && b.daysLeft <= 7], ['Due in 8–30 days', b => b.daysLeft > 7 && b.daysLeft <= 30], ['Due in 31+ days', b => b.daysLeft > 30]];
+  return `<div class="grid g4" style="margin-bottom:14px">${buckets.map(([l, f], i) => UI.kpi(l, U.money(U.sum(bills.filter(f), b => b.amt), 0), `${bills.filter(f).length} invoice(s)`, i === 0 && bills.some(f) ? 'accent' : '')).join('')}</div>
+    <div class="row end" style="margin-bottom:10px">${UI.csvBtn('accounts-payable')}</div>` + UI.table([{h: 'Supplier', f: b => `<b>${esc(b.s.name)}</b>`}, {h: 'PO', f: b => 'PO-' + b.po.number}, {h: 'Received', f: b => U.fmtShort(b.po.receivedDate)}, {h: 'Terms', f: b => esc(b.s.terms)}, {h: 'Due', f: b => U.fmtDate(b.due)},
+    {h: 'Amount', n: 1, f: b => `<b>${U.money(b.amt)}</b>`}, {h: '', f: b => b.overdue ? UI.badge(`${-b.daysLeft}d overdue`, 'bad') : UI.badge(`in ${b.daysLeft}d`, b.daysLeft <= 7 ? 'warn' : '')}, {h: '', f: b => `<button class="btn sm" data-paypo="${b.po.id}">Mark paid</button>`}], bills, {empty: 'Nothing owed to suppliers.', foot: `<td colspan="5">Total owed</td><td class="n">${U.money(U.sum(bills, b => b.amt))}</td><td colspan="2"></td>`});
+};
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-paypo]'); if (b) UI.run(b, () => O.payPO(b.dataset.paypo), 'Payment recorded'); });
 
 /* ================= REPORTS ================= */
 const rs = () => UI.vs('rep2', () => ({rg: '90', from: U.addDays(U.today(), -89), to: U.today(), tab: 'sales', by: 'week'}));
@@ -65,7 +83,11 @@ UI.register('reports', {title: 'Manager Reports', sub: 'Sales trends, top seller
     else if (st.tab === 'loc') { const val = C.valuation(); body = SY.locList().map(l => `<div class="card" style="margin-bottom:12px"><div class="card-h"><h3>${esc(l.name)}</h3><b>${U.money(val.byLoc[l.id])}</b></div>${UI.table([{h: 'Item', f: r => esc(r.it.name)}, {h: 'Qty', n: 1, f: r => UI.qtyFmt(r.byLoc[l.id], r.it)}, {h: 'Value', n: 1, f: r => U.money(r.byLoc[l.id] * r.cost)}], val.rows.filter(r => r.byLoc[l.id] > 0))}</div>`).join(''); }
     else if (st.tab === 'sup') { const cs = Object.values(S.suppliers).map(s => C.scorecard(s.id)); body = `<div class="card" style="margin-bottom:14px"><h3>Average actual vs quoted lead time</h3><div class="fig"><canvas id="ch-sup"></canvas></div></div>` + UI.table([{h: 'Supplier', f: c => `<b>${esc(c.s.name)}</b>`}, {h: 'Quoted LT', n: 1, f: c => c.quoted + ' d'}, {h: 'Avg actual LT', n: 1, f: c => c.avgLT == null ? '—' : c.avgLT.toFixed(1) + ' d'}, {h: 'Variance', n: 1, f: c => c.avgLT == null ? '—' : `<b style="color:var(${c.avgLT - c.quoted > 1 ? '--bad' : '--ok'})">${(c.avgLT - c.quoted >= 0 ? '+' : '') + (c.avgLT - c.quoted).toFixed(1)} d</b>`}, {h: 'On-time', n: 1, f: c => U.pct(c.onTimeRate, 0)}, {h: 'Fill rate', n: 1, f: c => U.pct(c.fill)}, {h: 'Rating', n: 1, f: c => Math.round(c.score)}, {h: '', f: c => UI.status(c.verdict)}], cs); }
     else if (st.tab === 'ret') { const lines = Object.values(S.sales).filter(s => s.type !== 'sale').flatMap(s => s.lines.filter(l => l.qty < 0)); const by = {}; lines.forEach(l => { const o = (by[l.reason] ||= {reason: l.reason, units: 0, value: 0, wo: 0}); o.units -= l.qty; o.value -= l.revenue; o.wo += l.writeoff || 0; }); body = UI.table([{h: 'Reason code', f: x => esc(x.reason)}, {h: 'Units', n: 1, f: x => x.units}, {h: 'Revenue reversed', n: 1, f: x => U.money(x.value)}, {h: 'Written off', n: 1, f: x => U.money(x.wo)}], Object.values(by).sort((a, b) => b.units - a.units), {empty: 'No returns recorded yet.'}); }
-    return `<div class="tabs">${[['sales', 'Sales by day / week'], ['top', 'Top sellers'], ['low', 'Low stock'], ['loc', 'Inventory by location'], ['sup', 'Supplier performance'], ['ret', 'Returns by reason']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
+    if (st.tab === 'abc') body = abcT();
+    if (st.tab === 'slow') body = slowT();
+    if (st.tab === 'ret') body = retRateT(st) + `<h3 style="margin-top:16px">By reason code</h3>` + body;
+    body = `<div class="row end" style="margin-bottom:8px">${UI.csvBtn('report-' + st.tab)}</div>` + body;
+    return `<div class="tabs">${[['sales', 'Sales by day / week'], ['top', 'Top sellers'], ['low', 'Low stock'], ['loc', 'Inventory by location'], ['sup', 'Supplier performance'], ['ret', 'Returns'], ['abc', 'ABC analysis'], ['slow', 'Slow movers']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>${body}`;
   },
   after(el) {
     const st = rs();
@@ -77,6 +99,33 @@ UI.register('reports', {title: 'Manager Reports', sub: 'Sales trends, top seller
     if (st.tab === 'sup') { const cs = Object.values(S.suppliers).map(s => C.scorecard(s.id));
       UI.chart('ch-sup', {type: 'bar', data: {labels: cs.map(c => c.s.name.split(' ').slice(0, 2).join(' ')), datasets: [{label: 'Quoted', data: cs.map(c => c.quoted), backgroundColor: UI.col.sand, borderRadius: 4}, {label: 'Actual (avg)', data: cs.map(c => U.r2(c.avgLT || 0)), backgroundColor: UI.col.ember, borderRadius: 4}]}}); }
   }});
+
+const abcT = () => {
+  const val = C.valuation(), tv = C.turnover(90);
+  const rows = tv.byItem.map(r => ({...r, usage: r.annualCogs})).filter(r => r.usage > 0).sort((a, b) => b.usage - a.usage);
+  const total = U.sum(rows, r => r.usage); let cum = 0;
+  rows.forEach(r => { cum += r.usage; r.cum = cum / total; r.cls = r.cum - r.usage / total < 0.8 ? 'A' : r.cum - r.usage / total < 0.95 ? 'B' : 'C'; });
+  const cnt = k => rows.filter(r => r.cls === k).length, sh = k => U.sum(rows.filter(r => r.cls === k), r => r.usage) / total;
+  return `<p class="muted small">ABC analysis ranks items by annual dollar usage (usage × cost). <b>A</b> items (top 80% of value) deserve tight control and frequent cycle counts; <b>C</b> items can be ordered in bulk and counted rarely.</p>
+    <div class="grid g3" style="margin-bottom:14px">${['A', 'B', 'C'].map(k => UI.kpi(`Class ${k}`, `${cnt(k)} items`, `${U.pct(sh(k), 0)} of annual usage value`, k === 'A' ? 'accent' : '')).join('')}</div>` +
+    UI.table([{h: 'Class', f: r => UI.badge(r.cls, r.cls === 'A' ? 'ember' : r.cls === 'B' ? 'warn' : '')}, {h: 'Item', f: r => `<b>${esc(r.it.name)}</b>`}, {h: 'Type', f: r => UI.badge(r.it.type)}, {h: 'Annual usage value', n: 1, f: r => U.money(r.usage, 0)}, {h: 'Share', n: 1, f: r => U.pct(r.usage / total, 1)}, {h: 'Cumulative', n: 1, f: r => U.pct(r.cum, 1)}, {h: 'On hand value', n: 1, f: r => U.money(r.value)}, {h: 'Count every', f: r => r.cls === 'A' ? '2 weeks' : r.cls === 'B' ? 'month' : 'quarter'}], rows);
+};
+const slowT = () => {
+  const t = U.today(), last = {};
+  Object.entries(C.salesByDay(U.addDays(t, -179), t)).forEach(([d, its]) => Object.entries(its).forEach(([id, v]) => { if (v.q > 0 && (!last[id] || d > last[id])) last[id] = d; }));
+  const dem = C.demandAll(90);
+  const rows = SY.itemsList(i => !i.custom).map(it => { const oh = SY.onHand(it.id), avg = dem[it.id]?.avg || 0; const lastUse = it.type === 'component' ? null : last[it.id];
+    return {it, oh, value: oh * (it.avgCost || 0), avg, dos: avg > 0 ? oh / avg : Infinity, lastUse}; }).filter(r => r.oh > 0 && (r.dos > 60 || (r.lastUse && U.daysBetween(r.lastUse, t) > 30))).sort((a, b) => b.value - a.value);
+  return `<p class="muted small">Items with more than 60 days of supply on hand (or no sale in 30+ days). Cash tied up here could fund faster sellers. Consider a promotion, smaller orders or a lower reorder point.</p>` +
+    UI.table([{h: 'Item', f: r => `<b>${esc(r.it.name)}</b>`}, {h: 'On hand', n: 1, f: r => UI.qtyFmt(r.oh, r.it)}, {h: 'Value tied up', n: 1, f: r => U.money(r.value)}, {h: 'Avg daily use', n: 1, f: r => U.num(r.avg, 2)}, {h: 'Days of supply', n: 1, f: r => isFinite(r.dos) ? `<b>${Math.round(r.dos)}</b>` : '∞'}, {h: 'Last sold', f: r => r.it.type === 'component' ? '—' : U.fmtShort(r.lastUse)}], rows, {empty: 'No slow movers — everything turns within 60 days.', foot: `<td colspan="2">Total value in slow movers</td><td class="n">${U.money(U.sum(rows, r => r.value))}</td><td colspan="3"></td>`});
+};
+const retRateT = st => {
+  const sold = {}, ret = {}, qual = {};
+  Object.values(S.sales).forEach(s => { const d = (s.at || '').slice(0, 10); if (d < st.from || d > st.to) return; s.lines.forEach(l => { if (l.qty < 0) { ret[l.itemId] = (ret[l.itemId] || 0) - l.qty; if (l.quality || /Quality/.test(l.reason || '')) qual[l.itemId] = (qual[l.itemId] || 0) - l.qty; } }); });
+  C.salesReport(st.from, st.to).top.forEach(x => sold[x.id] = x.q + (ret[x.id] || 0));
+  const rows = SY.itemsList(i => i.type !== 'component').map(it => ({it, sold: sold[it.id] || 0, ret: ret[it.id] || 0, qual: qual[it.id] || 0})).filter(r => r.sold || r.ret).map(r => ({...r, rate: r.sold ? r.ret / r.sold : 0})).sort((a, b) => b.rate - a.rate || b.sold - a.sold);
+  return `<div class="toolbar">${rangeBar(st, 'rp')}</div><h3>Return rate by product</h3>` + UI.table([{h: 'Product', f: r => `<b>${esc(r.it.name)}</b>`}, {h: 'Units sold', n: 1, f: r => U.num(r.sold)}, {h: 'Returned', n: 1, f: r => r.ret}, {h: 'Quality returns', n: 1, f: r => r.qual}, {h: 'Return rate', n: 1, f: r => `<b style="color:var(${r.rate > 0.03 ? '--bad' : '--ink'})">${U.pct(r.rate, 2)}</b>`}], rows, {empty: 'No sales in this range.'});
+};
 
 /* ================= SETUP ================= */
 UI.register('setup', {title: 'Settings', sub: 'Tax, costs, people and data · all values used in calculations are editable here', icon: 'set',
@@ -90,7 +139,8 @@ UI.register('setup', {title: 'Settings', sub: 'Tax, costs, people and data · al
         <div><label for="s-z">Service level z</label><input id="s-z" data-k="serviceZ" type="number" step="0.01" value="${set.serviceZ}"></div>
         <div><label for="s-rp">Review period (days)</label><input id="s-rp" data-k="reviewPeriodDays" type="number" value="${set.reviewPeriodDays}"></div></div>
         <h3 style="margin-top:16px">Monthly operating expenses</h3>${Object.entries(set.opex || {}).map(([k, v]) => `<div class="row" style="margin-bottom:6px"><span style="flex:1">${esc(k)}</span><input data-ox="${esc(k)}" type="number" value="${v}" style="width:130px"></div>`).join('')}</div>
-      <div class="card"><h2>Staff logins</h2>${UI.table([{h: 'Name', f: s => `<input data-sn="${s.id}" value="${esc(s.name)}">`}, {h: 'Role', f: s => `<input data-sr="${s.id}" value="${esc(s.role)}">`}, {h: 'PIN', f: s => `<input data-sp="${s.id}" value="${esc(s.pin)}" inputmode="numeric" style="width:90px">`}], Object.values(S.staff).sort((a, b) => a.id > b.id ? 1 : -1))}
+      <div class="card"><h2>Staff logins</h2>${UI.table([{h: 'Name', f: s => `<input data-sn="${s.id}" value="${esc(s.name)}">`}, {h: 'Role', f: s => `<select data-sr="${s.id}">${Object.keys(UI.ROLES).concat(UI.ROLES[s.role] ? [] : [s.role]).map(r => `<option ${r === s.role ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>`}, {h: 'PIN', f: s => `<input data-sp="${s.id}" value="${esc(s.pin)}" inputmode="numeric" style="width:90px">`}], Object.values(S.staff).sort((a, b) => a.id > b.id ? 1 : -1))}
+        <details style="margin-top:12px"><summary class="small" style="cursor:pointer;font-weight:600">What each role can open</summary>${UI.table([{h: 'Role', f: ([r]) => `<b>${esc(r)}</b>`}, {h: 'Screens', f: ([, v]) => v === '*' ? 'Everything, including Settings' : v.map(x => esc(UI.views[x]?.nav || UI.views[x]?.title || x)).join(', ')}], Object.entries(UI.ROLES))}</details>
         <h2 style="margin-top:18px">Customers</h2>${UI.table([{h: 'Name', f: c => esc(c.name)}, {h: 'Email (login)', f: c => esc(c.email)}, {h: 'PIN', f: c => esc(c.pin)}, {h: 'City', f: c => esc(c.city)}], Object.values(S.customers))}
         <button class="btn sm" data-addc style="margin-top:8px">${UI.icon('plus')} Add customer</button></div></div>
       <div class="card" style="margin-top:14px"><h2>Demo data</h2><p class="muted">Reloads the starting data set (27 items, 5+ BOMs, 3 locations, 6 suppliers, 10 customers, ~6 months of sales, PO and production history). Dates shift so history always ends today. Use before the demo to start clean.</p>

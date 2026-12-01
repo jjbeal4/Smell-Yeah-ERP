@@ -107,6 +107,8 @@ SY.update = (c, id, d) => SY.write(c, id, d, 'update');
 SY.del = (c, id) => SY.write(c, id, null, 'delete');
 
 SY.me = () => SY.session?.staff || null;
+SY.presence = window.SY_PRESENCE || null;
+let _pt; SY.presence?.onChange(() => { clearTimeout(_pt); _pt = setTimeout(() => { const b = document.querySelector('[data-online]'); if (b) b.textContent = '● ' + Math.max(1, SY.presence.list().length) + ' online'; }, 100); });
 SY.who = () => SY.session?.staff?.name || SY.session?.customer?.name || 'System';
 
 /* stock change + ledger entry */

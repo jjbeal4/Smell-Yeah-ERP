@@ -76,6 +76,21 @@ if (!window.claude) {
   });
   const db = sb ? {doc: docRef, collection: query} : null;
 
+  /* ---------- presence: who's signed in right now (Supabase realtime presence) ---------- */
+  if (sb) {
+    const key = Math.random().toString(36).slice(2), subs = new Set();
+    let ch = null, joined = false, pending = null, list = [];
+    const device = /Mobi|Android|iPhone/i.test(navigator.userAgent) ? 'Phone' : 'Computer';
+    const ensure = () => { if (ch) return; ch = sb.channel('online-users', {config: {presence: {key}}});
+      if (typeof ch.on !== 'function' || typeof ch.track !== 'function') { ch = null; return; }
+      ch.on('presence', {event: 'sync'}, () => { const st = ch.presenceState(); list = Object.values(st).map(a => a[a.length - 1]).filter(Boolean); subs.forEach(f => f()); })
+        .subscribe(s => { if (s === 'SUBSCRIBED') { joined = true; if (pending) ch.track(pending); } }); };
+    window.SY_PRESENCE = {
+      track(meta) { ensure(); if (!ch) return; const m = {...meta, device, at: new Date().toISOString()}; if (pending && pending.name === m.name && pending.view === m.view) return; pending = m; if (joined) ch.track(m); },
+      list: () => list, onChange: f => subs.add(f),
+    };
+  }
+
   /* ---------- user ---------- */
   const user = {isOwner: async () => true, canEdit: async () => true, can: async () => true, id: async () => 'web', me: async () => ({id: 'web', name: 'Website user'})};
 

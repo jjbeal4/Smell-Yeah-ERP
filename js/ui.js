@@ -33,9 +33,17 @@ UI.itemOptions = (pred = () => true, sel = '') => SY.itemsList(pred).map(i => `<
 UI.locOptions = (sel = '', pred = () => true) => SY.locList().filter(pred).map(l => `<option value="${l.id}" ${l.id === sel ? 'selected' : ''}>${esc(l.name)}</option>`).join('');
 UI.supOptions = (sel = '') => Object.values(S.suppliers).sort((a, b) => a.name.localeCompare(b.name)).map(s => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
 UI.custOptions = (sel = '') => `<option value="">Walk-in customer</option>` + Object.values(S.customers).sort((a, b) => a.name.localeCompare(b.name)).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+/* open a scanned document code: receipts (R-/RT-/X-), sales orders / pickup codes (SO-) */
+UI.openDoc = code => {
+  code = String(code).trim().toUpperCase();
+  if (S.sales[code]) { setTimeout(() => UI.receipt({id: code, ...S.sales[code]}), 450); return 'Receipt ' + code; }
+  if (S.salesOrders[code]) { setTimeout(() => UI.soDetail?.(code), 450); return 'Order ' + code; }
+  return null;
+};
+UI.qr = (text, size = 4) => { try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({cellSize: size, margin: 2}); } catch { return ''; } };
 UI.qtyFmt = (q, it) => U.num(q, it && it.uom !== 'ea' ? 1 : 0) + (it && it.uom !== 'ea' ? ' ' + it.uom : '');
 UI.scentColor = it => ({C1: '#8a5a2b', P2: '#3f6b4a', L3: '#5b3a29', S4: '#8c9a6a', A5: '#c4621d'}[(it?.id || '').split('-')[1]] || '#a08a74');
-UI.thumb = (it, cls = 'thumb') => it?.image ? `<img class="${cls}" src="${it.image}" alt="${esc(it.name)} candle" loading="lazy">` : `<span class="swatch" style="background:${UI.scentColor(it)}"></span>`;
+UI.thumb = (it, cls = 'thumb') => it?.image ? `<img class="${cls}${it.type === 'resale' ? ' wide' : ''}" src="${it.image}" alt="${esc(it.name)}${it.type === 'finished' ? ' candle' : ''}" loading="lazy">` : `<span class="swatch" style="background:${UI.scentColor(it)}"></span>`;
 UI.vs = (k, def) => (UI.viewState[k] ??= (typeof def === 'function' ? def() : def));
 
 /* ---------- toast / modal / confirm ---------- */
@@ -81,6 +89,16 @@ UI.print = (html, title = 'Smell Yeah!') => {
   setTimeout(() => d.remove(), 1000);
 };
 
+/* ---------- CSV export of any on-screen table ---------- */
+UI.csv = (table, name = 'export') => {
+  if (!table) { UI.toast('Nothing to export.', 'bad'); return; }
+  const rows = [...table.querySelectorAll('tr')].map(tr => [...tr.children].map(td => '"' + td.innerText.replace(/\s+/g, ' ').trim().replace(/"/g, '""') + '"').join(','));
+  const blob = new Blob([rows.join('\n')], {type: 'text/csv'}), a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = `smell-yeah-${name}-${U.today()}.csv`; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+};
+UI.csvBtn = name => `<button class="btn sm" data-csv="${name}">Export CSV</button>`;
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-csv]'); if (!b) return; UI.csv(document.querySelector('#main .tw table'), b.dataset.csv); });
+
 /* ---------- charts ---------- */
 const charts = new Map();
 UI.chart = (id, cfg) => {
@@ -120,7 +138,7 @@ UI.decodeImage = async file => {
   if (window.ZXing) {
     const hints = new Map();
     hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
-    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.EAN_8]);
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.EAN_8, ZXing.BarcodeFormat.QR_CODE]);
     const reader = new ZXing.MultiFormatReader(); reader.setHints(hints);
     const t0 = performance.now();
     for (const [crop, deg, t] of tries) {
@@ -153,13 +171,13 @@ UI.aiReadBarcode = async file => {
 let zxReader = null;
 const decodeCanvas = c => {
   if (!window.ZXing) return null;
-  if (!zxReader) { const h = new Map(); h.set(ZXing.DecodeHintType.TRY_HARDER, true); h.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.EAN_8]); zxReader = new ZXing.MultiFormatReader(); zxReader.setHints(h); }
+  if (!zxReader) { const h = new Map(); h.set(ZXing.DecodeHintType.TRY_HARDER, true); h.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.CODE_128, ZXing.BarcodeFormat.UPC_A, ZXing.BarcodeFormat.EAN_8, ZXing.BarcodeFormat.QR_CODE]); zxReader = new ZXing.MultiFormatReader(); zxReader.setHints(h); }
   const lum = new ZXing.HTMLCanvasElementLuminanceSource(c);
   for (const Bin of [ZXing.HybridBinarizer, ZXing.GlobalHistogramBinarizer]) { try { const r = zxReader.decode(new ZXing.BinaryBitmap(new Bin(lum))); if (r) return r.getText(); } catch {} }
   return null;
 };
 const beep = () => { try { const a = new (window.AudioContext || window.webkitAudioContext)(), o = a.createOscillator(), g = a.createGain(); o.frequency.value = 1320; g.gain.value = 0.08; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime + 0.09); setTimeout(() => a.close(), 300); } catch {} try { navigator.vibrate?.(60); } catch {} };
-UI.scan = ({title = 'Scan barcode', onCode, keepOpen = false, hint = ''} = {}) => {
+UI.scan = ({title = 'Scan barcode', onCode, onRaw, keepOpen = false, hint = ''} = {}) => {
   let stream = null, timer = null, last = '', lastAt = 0, detector = null;
   const stop = () => { clearInterval(timer); timer = null; stream?.getTracks().forEach(t => t.stop()); stream = null; };
   const m = UI.modal({title, onClose: stop, body: `
@@ -176,6 +194,7 @@ UI.scan = ({title = 'Scan barcode', onCode, keepOpen = false, hint = ''} = {}) =
   const out = m.$('[data-out]');
   const handle = (code, fromCam) => {
     const now = Date.now(); if (fromCam && code === last && now - lastAt < 1800) return; last = code; lastAt = now;
+    if (onRaw) { const label = onRaw(code); if (label) { if (fromCam) beep(); out.innerHTML = `<span class="badge b-ok">✓ ${esc(label)}</span>`; if (!keepOpen) setTimeout(m.close, 400); return; } }
     const it = SY.byBarcode(code);
     if (!it) { out.innerHTML = `<span class="badge b-bad">No item with barcode ${esc(code)}</span>`; return; }
     if (fromCam) beep();
@@ -192,7 +211,7 @@ UI.scan = ({title = 'Scan barcode', onCode, keepOpen = false, hint = ''} = {}) =
     if (!document.body.contains(m.el)) { stop(); return; }
     video.srcObject = stream; wrap.hidden = false; m.$('[data-camstart]').hidden = true;
     await video.play().catch(() => {});
-    if ('BarcodeDetector' in window) { try { detector = new BarcodeDetector({formats: ['ean_13', 'code_128', 'upc_a', 'ean_8']}); } catch { detector = null; } }
+    if ('BarcodeDetector' in window) { try { detector = new BarcodeDetector({formats: ['ean_13', 'code_128', 'upc_a', 'ean_8', 'qr_code']}); } catch { detector = null; } }
     const c = document.createElement('canvas'), g = c.getContext('2d', {willReadFrequently: true});
     let busy = false;
     timer = setInterval(async () => {
@@ -249,6 +268,16 @@ UI.refresh = () => {
 };
 document.addEventListener('focusout', () => setTimeout(() => { if (UI.pending) UI.refresh(); }, 250));
 
+/* ---------- role-based access ---------- */
+UI.ROLES = {
+  'Manager': '*',
+  'Cashier': ['dashboard', 'pos', 'orders', 'returns', 'inventory', 'barcodes'],
+  'Production Lead': ['dashboard', 'production', 'mrp', 'inventory', 'items', 'barcodes', 'orders'],
+  'Purchasing': ['dashboard', 'purchasing', 'suppliers', 'replenish', 'mrp', 'inventory', 'items', 'barcodes'],
+  'Inventory Clerk': ['dashboard', 'inventory', 'barcodes', 'items', 'purchasing', 'orders', 'production'],
+  'Finance': ['dashboard', 'finance', 'reports', 'suppliers', 'purchasing', 'orders', 'returns'],
+};
+UI.can = (view, role = SY.session?.staff?.role) => { if (view === 'about') return true; const r = UI.ROLES[role]; if (!r) return view !== 'setup'; return r === '*' || r.includes(view); };
 UI.groups = [['Overview', ['dashboard']], ['Sell', ['pos', 'orders', 'returns']], ['Stock', ['inventory', 'items', 'barcodes']], ['Make', ['production']],
   ['Buy', ['purchasing', 'suppliers', 'replenish']], ['Plan', ['mrp', 'forecast']], ['Money', ['finance', 'reports']], ['Assist', ['ask']], ['System', ['setup', 'about']]];
 
@@ -257,6 +286,7 @@ UI.render = (soft) => {
   if (!SY.session) return SY.Login.render(root);
   if (SY.session.customer) return SY.Portal.render(root, soft);
   let id = (location.hash || '').slice(1); if (!UI.views[id] || (window.SY_AI_OFF && UI.views[id].ai)) id = 'dashboard';
+  const denied = !UI.can(id);
   UI.cur = id; const v = UI.views[id];
   const me = SY.session.staff;
   if (!root.querySelector('.app')) {
@@ -265,19 +295,23 @@ UI.render = (soft) => {
   }
   const counts = {orders: Object.values(S.salesOrders).filter(o => o.status === 'Order Placed').length, purchasing: Object.values(S.purchaseOrders).filter(p => p.status === 'Order Sent').length,
     production: Object.values(S.productionOrders).filter(w => ['Planned', 'In Progress'].includes(w.status)).length, replenish: C_low()};
-  document.getElementById('nav').innerHTML = UI.groups.filter(([, ids]) => ids.some(i => UI.views[i] && !(window.SY_AI_OFF && UI.views[i].ai))).map(([g, ids]) => `<div class="nav-h">${g}</div>` + ids.filter(i => UI.views[i] && !(window.SY_AI_OFF && UI.views[i].ai)).map(i => `<a href="#${i}" class="${i === id ? 'on' : ''}">${UI.icon(UI.views[i].icon)}<span>${UI.views[i].nav || UI.views[i].title}</span>${counts[i] ? `<span class="pill">${counts[i]}</span>` : ''}</a>`).join('')).join('');
+  document.getElementById('nav').innerHTML = UI.groups.filter(([, ids]) => ids.some(i => UI.views[i] && !(window.SY_AI_OFF && UI.views[i].ai) && UI.can(i))).map(([g, ids]) => `<div class="nav-h">${g}</div>` + ids.filter(i => UI.views[i] && !(window.SY_AI_OFF && UI.views[i].ai) && UI.can(i)).map(i => `<a href="#${i}" class="${i === id ? 'on' : ''}">${UI.icon(UI.views[i].icon)}<span>${UI.views[i].nav || UI.views[i].title}</span>${counts[i] ? `<span class="pill">${counts[i]}</span>` : ''}</a>`).join('')).join('');
   const st = SY.status;
   document.getElementById('top').innerHTML = `<button class="btn ghost menu-btn" aria-label="Menu" data-menu>${UI.icon('menu')}</button>
     <h1>${v.title}<span class="sub">${v.sub || ''}</span></h1>
     <div class="live" title="Changes from other users appear automatically"><span class="dot ${st.connected ? '' : 'off'}"></span>${st.connected ? 'Live' : 'Connecting…'}</div>
+    ${SY.presence ? `<button class="btn sm ghost" data-online title="Who’s signed in right now">● ${Math.max(1, SY.presence.list().length)} online</button>` : ''}
     <button class="btn sm scanbtn" data-scan>${UI.icon('scan')} Scan</button>
     <div class="chip"><span><b>${esc(me.name)}</b> <small>· ${esc(me.role)}</small></span><button class="btn sm ghost" data-out title="Sign out" aria-label="Sign out">${UI.icon('out')}</button></div>`;
   const top = document.getElementById('top');
   top.querySelector('[data-out]').onclick = () => { SY.session = null; U.store.del('session'); UI.render(); };
   top.querySelector('[data-menu]').onclick = () => { const r = document.querySelector('.rail'); r.classList.add('open'); const s = document.createElement('div'); s.className = 'scrim'; s.onclick = UI.closeMenu; document.body.append(s); };
-  top.querySelector('[data-scan]').onclick = () => UI.scan({title: 'Scan item', onCode: it => v.onScan ? v.onScan(it) : UI.itemCard(it)});
+  top.querySelector('[data-online]') && (top.querySelector('[data-online]').onclick = () => UI.modal({title: 'Who’s online', body: UI.table([{h: 'Name', f: p => `<b>${esc(p.name)}</b>`}, {h: 'Role', f: p => esc(p.role || '')}, {h: 'Looking at', f: p => esc(UI.views[p.view]?.title || p.view || '')}, {h: 'Device', f: p => esc(p.device || '')}], SY.presence.list(), {empty: 'Just you.'})}));
+  SY.presence?.track({name: me.name, role: me.role, view: id});
+  top.querySelector('[data-scan]').onclick = () => UI.scan({title: 'Scan item, receipt or pickup code', onCode: it => v.onScan ? v.onScan(it) : UI.itemCard(it), onRaw: UI.openDoc});
   const main = document.getElementById('main');
   const y = window.scrollY;
+  if (denied) { main.innerHTML = `<div class="card" style="max-width:560px"><h2>No access</h2><p>Your role, <b>${esc(me.role)}</b>, can’t open <b>${esc(v.title)}</b>. A manager can change roles in Settings.</p><a class="btn pri" href="#dashboard">Back to dashboard</a></div>`; return; }
   try { main.innerHTML = v.render(); v.after?.(main); }
   catch (e) { console.error(e); main.innerHTML = `<div class="card"><h2>This screen hit an error</h2><pre class="small">${esc(e.stack || e)}</pre></div>`; }
   if (soft) window.scrollTo(0, y);

@@ -196,13 +196,17 @@ O.createSO = async ({customerId, locId, dueDate, lines, channel = 'Sales order',
   await SY.set('salesOrders', id, doc);
   return {id, ...doc};
 };
-O.fulfillSO = async id => {
+O.fulfillSO = async (id, {partial = false} = {}) => {
   const o = S.salesOrders[id];
-  const lines = o.lines.map(l => ({itemId: l.itemId, qty: l.qty - (l.fulfilled || 0), price: l.price, blend: l.blend})).filter(l => l.qty > 0);
+  let lines = o.lines.map((l, idx) => ({idx, itemId: l.itemId, qty: l.qty - (l.fulfilled || 0), price: l.price, blend: l.blend})).filter(l => l.qty > 0);
   const short = lines.filter(l => !SY.item(l.itemId)?.custom && SY.qty(l.itemId, o.locId) < l.qty);
-  if (short.length) err('Not enough stock at ' + SY.loc(o.locId).name + ' for: ' + short.map(l => `${SY.item(l.itemId).name} (have ${SY.qty(l.itemId, o.locId)}, need ${l.qty})`).join('; ') + '. Transfer or produce first.');
+  if (partial) { lines = lines.map(l => SY.item(l.itemId)?.custom ? l : {...l, qty: Math.min(l.qty, Math.max(0, SY.qty(l.itemId, o.locId)))}).filter(l => l.qty > 0); if (!lines.length) err('Nothing on this order is in stock at ' + SY.loc(o.locId).name + ' yet.'); }
+  else if (short.length) err('Not enough stock at ' + SY.loc(o.locId).name + ' for: ' + short.map(l => `${SY.item(l.itemId).name} (have ${SY.qty(l.itemId, o.locId)}, need ${l.qty})`).join('; ') + '. Transfer, produce, or ship what’s available.');
   const r = await O.sale({lines, locId: o.locId, customerId: o.customerId, channel: o.channel || 'Sales order', refOrder: id, payment: 'On account'});
-  await SY.update('salesOrders', id, {status: 'Fulfilled', lines: o.lines.map(l => ({...l, fulfilled: l.qty})), saleId: r.id, fulfilledAt: U.now(), history: [...(o.history || []), {status: 'Fulfilled', at: U.now(), by: SY.who()}]});
+  const newLines = o.lines.map((l, i) => ({...l, fulfilled: (l.fulfilled || 0) + U.sum(lines.filter(x => x.idx === i), x => x.qty)}));
+  const done = newLines.every(l => l.fulfilled >= l.qty);
+  await SY.update('salesOrders', id, {status: done ? 'Fulfilled' : 'Order Placed', partial: !done, lines: newLines, saleId: r.id, saleIds: [...(o.saleIds || []), r.id], fulfilledAt: done ? U.now() : null,
+    history: [...(o.history || []), {status: done ? 'Fulfilled' : 'Partially fulfilled', at: U.now(), by: SY.who(), note: lines.map(l => `${l.qty}× ${SY.item(l.itemId).name}`).join(', ')}]});
   return r;
 };
 O.setSOStatus = async (id, status) => { const o = S.salesOrders[id]; await SY.update('salesOrders', id, {status, history: [...(o.history || []), {status, at: U.now(), by: SY.who()}]}); };
