@@ -67,7 +67,7 @@ const moveText = mv => {
 UI.moveText = moveText;
 
 /* ================= POINT OF SALE ================= */
-const pos = () => UI.vs('pos', {cart: [], loc: 'STR', cust: '', disc: 0, pay: 'Card', q: '', cat: 'all'});
+const pos = () => UI.vs('pos', {cart: [], loc: 'STR', cust: '', promo: '', rewards: 0, pay: 'Card', q: '', cat: 'all'});
 const addToCart = (it, n = 1, blend = null) => {
   const st = pos();
   if (!['finished', 'resale'].includes(it.type)) { UI.toast(`${it.name} is a raw material — not sold at the register.`, 'bad'); return; }
@@ -133,11 +133,9 @@ UI.blendPicker = (onPick, title = 'Build your blend') => {
 };
 const cartTotals = () => {
   const st = pos(), rate = +SY.settings().taxRate || 0;
-  const sub = U.sum(st.cart, l => l.qty * l.price);
-  const lineDisc = U.sum(st.cart, l => l.qty * l.price * (l.discPct || 0) / 100);
-  const ord = (sub - lineDisc) * (st.disc || 0) / 100;
-  const disc = lineDisc + ord, tax = (sub - disc) * rate;
-  return {sub, disc, tax, total: sub - disc + tax, rate};
+  const d = O.discounts(st.cart, {promo: O.promoPct(st.promo) ? st.promo : '', rewards: st.cust ? st.rewards : 0});
+  const tax = (d.sub - d.disc) * rate;
+  return {...d, tax, total: d.sub - d.disc + tax, rate};
 };
 UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completing a sale reduces stock and records revenue & cost', icon: 'pos', nav: 'Point of Sale',
   onScan: it => { UI.go('pos'); addToCart(it); },
@@ -158,12 +156,12 @@ UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completin
         <div class="fields" style="margin-bottom:6px">
           <div><label for="pos-loc">Register location</label><select id="pos-loc">${UI.locOptions(st.loc, l => l.sellable)}</select></div>
           <div><label for="pos-cust">Customer</label><select id="pos-cust">${UI.custOptions(st.cust)}</select></div></div>
-        <div>${st.cart.length ? st.cart.map((l, i) => { const it = SY.item(l.itemId); return `<div class="cart-line"><div><b>${esc(it.custom ? O.customName(l.blend) : it.name)}</b><div class="small muted">${U.money(l.price)} ea
-          · disc <input data-ld="${i}" value="${l.discPct || 0}" inputmode="decimal" style="width:52px;min-height:28px;padding:2px 6px;font-size:13px;display:inline-block"> %</div></div>
+        <div>${st.cart.length ? st.cart.map((l, i) => { const it = SY.item(l.itemId); return `<div class="cart-line"><div><b>${esc(it.custom ? O.customName(l.blend) : it.name)}</b><div class="small muted">${U.money(l.price)} ea</div></div>
           <div class="qty"><button data-dec="${i}" aria-label="Less">−</button><span>${l.qty}</span><button data-inc="${i}" aria-label="More">+</button></div>
-          <b class="nowrap">${U.money(l.qty * l.price * (1 - (l.discPct || 0) / 100))}</b></div>`; }).join('') : '<div class="empty">Scan or tap an item to start a sale.</div>'}</div>
-        <div class="row" style="margin:10px 0"><label for="pos-disc" style="margin:0">Order discount %</label><input id="pos-disc" value="${st.disc}" inputmode="decimal" style="width:80px"></div>
-        <div class="totals"><div><span>Subtotal</span><span>${U.money(t.sub)}</span></div><div><span>Discounts</span><span>−${U.money(t.disc)}</span></div>
+          <b class="nowrap">${U.money(l.qty * l.price)}</b></div>`; }).join('') : '<div class="empty">Scan or tap an item to start a sale.</div>'}</div>
+        ${UI.promoBox('pos', st.promo)}
+        ${st.cust ? UI.rewardsBox(st.cust, st.rewards, 'pos', t.sub - t.promoOff) : ''}
+        <div class="totals"><div><span>Subtotal</span><span>${U.money(t.sub)}</span></div>${t.promoOff ? `<div><span>Promo ${esc(st.promo.toUpperCase())} (${t.pct}% off)</span><span>−${U.money(t.promoOff)}</span></div>` : ''}${t.rewardOff ? `<div><span>Rewards (${st.rewards * O.REWARD.per} pts)</span><span>−${U.money(t.rewardOff)}</span></div>` : ''}
           <div><span>Sales tax (${U.pct(t.rate, 2)})</span><span>${U.money(t.tax)}</span></div><div class="grand"><span>Total</span><span>${U.money(t.total)}</span></div></div>
         <div class="row" style="margin-top:12px"><div class="seg">${['Card', 'Cash'].map(p => `<button data-pay="${p}" class="${st.pay === p ? 'on' : ''}">${p}</button>`).join('')}</div>
           <button class="btn ghost sm" data-clear ${st.cart.length ? '' : 'disabled'}>Clear</button>
@@ -179,15 +177,15 @@ UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completin
     el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addToCart(SY.item(b.dataset.add)));
     el.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { const l = st.cart[b.dataset.inc]; addToCart(SY.item(l.itemId), 1, l.blend || null); });
     el.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { const l = st.cart[b.dataset.dec]; l.qty--; if (l.qty <= 0) st.cart.splice(b.dataset.dec, 1); UI.render(true); });
-    el.querySelectorAll('[data-ld]').forEach(i => i.onchange = () => { st.cart[i.dataset.ld].discPct = Math.min(100, Math.max(0, +i.value || 0)); UI.pending = false; UI.render(true); });
-    el.querySelector('#pos-disc').onchange = e => { st.disc = Math.min(100, Math.max(0, +e.target.value || 0)); UI.pending = false; UI.render(true); };
+    UI.promoWire(el, 'pos', v => { st.promo = v; UI.pending = false; UI.render(true); });
+    UI.rewardsWire(el, 'pos', n => { st.rewards = n; UI.pending = false; UI.render(true); });
     el.querySelector('#pos-loc').onchange = e => { st.loc = e.target.value; st.cart = []; UI.pending = false; UI.render(true); };
-    el.querySelector('#pos-cust').onchange = e => { st.cust = e.target.value; };
+    el.querySelector('#pos-cust').onchange = e => { st.cust = e.target.value; st.rewards = 0; UI.pending = false; UI.render(true); };
     el.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => { st.pay = b.dataset.pay; UI.render(true); });
     el.querySelector('[data-clear]').onclick = () => { st.cart = []; UI.render(true); };
     el.querySelector('[data-checkout]').onclick = e => UI.run(e.currentTarget, async () => {
-      const r = await O.sale({lines: st.cart, locId: st.loc, customerId: st.cust || null, orderDiscPct: st.disc, payment: st.pay});
-      st.cart = []; st.disc = 0; UI.render(true); UI.receipt(r);
+      const r = await O.sale({lines: st.cart, locId: st.loc, customerId: st.cust || null, promo: O.promoPct(st.promo) ? st.promo : '', rewards: st.cust ? st.rewards : 0, payment: st.pay});
+      st.cart = []; st.promo = ''; st.rewards = 0; UI.render(true); UI.receipt(r);
     });
   }});
 
@@ -197,10 +195,10 @@ UI.receipt = r => {
     <div class="c"><b style="font-size:16px">SMELL YEAH! CANDLES</b><br>${esc(SY.loc(r.locId)?.name)} · Provo, UT<br>${U.fmtTime(r.at)}</div><hr>
     <div class="r"><span>${r.type.toUpperCase()} #${r.number}</span><span>${esc(r.staff)}</span></div>${cust ? `<div>Customer: ${esc(cust.name)}</div>` : ''}<hr>
     ${r.lines.map(l => `<div>${esc(l.name)}</div><div class="r"><span>&nbsp;&nbsp;${l.qty} × ${U.money(l.price)}${l.discount ? ` (−${U.money(l.discount)})` : ''}</span><span>${U.money(l.revenue)}</span></div>${l.reason ? `<div>&nbsp;&nbsp;Reason: ${esc(l.reason)}</div>` : ''}`).join('')}<hr>
-    <div class="r"><span>Subtotal</span><span>${U.money(r.subtotal)}</span></div>${r.discount ? `<div class="r"><span>Discount</span><span>−${U.money(r.discount)}</span></div>` : ''}
+    <div class="r"><span>Subtotal</span><span>${U.money(r.subtotal)}</span></div>${r.discount ? `<div class="r"><span>Discount${r.promo ? ' · ' + esc(r.promo) : ''}${r.rewardOff ? ' · rewards' : ''}</span><span>−${U.money(r.discount)}</span></div>` : ''}
     <div class="r"><span>Tax ${U.pct(+SY.settings().taxRate, 2)}</span><span>${U.money(r.tax)}</span></div>
     <div class="r" style="font-weight:700;font-size:15px"><span>${r.total < 0 ? 'REFUND' : 'TOTAL'}</span><span>${U.money(Math.abs(r.total))}</span></div>
-    <div class="r"><span>Paid by</span><span>${esc(r.payment)}</span></div><hr><div class="c">Thanks for lighting one up.<br>Returns within 30 days with receipt.</div>${r.id ? `<div class="c" style="margin-top:8px">${UI.barcodeSVG(r.id, {height: 40, fontSize: 12, width: 1.6})}</div>` : ''}</div>`,
+    <div class="r"><span>Paid by</span><span>${esc(r.payment)}</span></div>${cust && !cust.guest && r.type === 'sale' ? (pt => `<hr><div class="r"><span>Points earned</span><span>+${Math.max(0, Math.floor(r.subtotal - r.discount))}</span></div>${r.pointsRedeemed ? `<div class="r"><span>Points used</span><span>−${r.pointsRedeemed}</span></div>` : ''}<div class="r"><span>Rewards balance</span><span>${pt.balance} pts</span></div>`)(O.points(cust.id)) : ''}<hr><div class="c">Thanks for lighting one up.<br>Returns within 30 days with receipt.</div>${r.id ? `<div class="c" style="margin-top:8px">${UI.barcodeSVG(r.id, {height: 40, fontSize: 12, width: 1.6})}</div>` : ''}</div>`,
     foot: `<button class="btn" data-copy>Copy receipt text</button><button class="btn pri" data-print>Print receipt</button>`, onMount: m => { m.$('[data-copy]').onclick = () => navigator.clipboard?.writeText(m.$('.receipt').innerText).then(() => UI.toast('Copied'), () => {}); m.$('[data-print]').onclick = () => UI.print(m.$('.receipt').outerHTML, 'Receipt'); }});
 };
 

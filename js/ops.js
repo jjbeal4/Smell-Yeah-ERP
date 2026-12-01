@@ -6,8 +6,33 @@ const err = m => { const e = new Error(m); e.user = true; throw e; };
 
 /* ---------- Point of sale ---------- */
 // lines: [{itemId, qty, price, discPct}], orderDisc: $ off whole order
-O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'Card', channel = 'POS', refOrder = null}) => {
+/* ---------- Promo codes & rewards ---------- */
+O.PROMOS = {CANDLES10: 10, CANDLES20: 20, CANDLES30: 30, CANDLES40: 40, CANDLES50: 50};
+O.promoPct = code => O.PROMOS[String(code || '').trim().toUpperCase()] || 0;
+O.REWARD = {per: 100, value: 10};   // 1 point per $1 spent (after discounts, before tax) · 100 points = $10 off
+O.points = cid => {
+  const c = S.customers[cid]; if (!c || c.guest) return {earned: 0, redeemed: 0, balance: 0, rewards: 0, toNext: O.REWARD.per};
+  const sales = Object.values(S.sales).filter(x => x.customerId === cid);
+  const earned = Math.max(0, Math.floor((+c.rewardsStart || 0) + U.sum(sales, x => (x.subtotal || 0) - (x.discount || 0))));
+  const redeemed = U.sum(sales, x => +x.pointsRedeemed || 0) + U.sum(Object.values(S.salesOrders).filter(o => o.customerId === cid && o.status !== 'Cancelled'), o => +o.pointsRedeemed || 0);
+  const balance = Math.max(0, earned - redeemed);
+  return {earned, redeemed, balance, rewards: Math.floor(balance / O.REWARD.per), toNext: O.REWARD.per - (balance % O.REWARD.per)};
+};
+// discounts for a cart: promo % first, then reward dollars (never more than what's left)
+O.discounts = (lines, {promo = '', rewards = 0} = {}) => {
+  const sub = U.sum(lines, l => l.qty * l.price), pct = O.promoPct(promo);
+  const promoOff = U.r2(sub * pct / 100), rewardOff = U.r2(Math.min(rewards * O.REWARD.value, sub - promoOff));
+  return {sub, pct, promoOff, rewardOff, disc: U.r2(promoOff + rewardOff)};
+};
+O.hashPw = async (email, pw) => { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(email).toLowerCase() + ':' + pw)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); };
+
+O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'Card', channel = 'POS', refOrder = null, promo = '', rewards = 0, rewardOff = null, pointsRedeemed = null}) => {
   if (!lines.length) err('Cart is empty.');
+  if (promo && !O.promoPct(promo)) err(`“${promo}” isn’t a valid promo code.`);
+  if (rewards && pointsRedeemed == null) { if (!customerId) err('Pick the customer’s account to use rewards.'); if (O.points(customerId).rewards < rewards) err('Not enough reward points.'); pointsRedeemed = rewards * O.REWARD.per; }
+  if (promo) orderDiscPct = O.promoPct(promo);
+  { const g = U.sum(lines, l => l.qty * l.price * (1 - (l.discPct || 0) / 100) * (1 - (orderDiscPct || 0) / 100)); rewardOff = U.r2(Math.min(rewardOff ?? rewards * O.REWARD.value, g)); }
+  const rewardShare = gross => { const base = U.sum(lines, l => l.qty * l.price * (1 - (l.discPct || 0) / 100) * (1 - (orderDiscPct || 0) / 100)); return base ? rewardOff * gross / base : 0; };
   for (const l of lines) { if (SY.item(l.itemId)?.custom) continue; const have = SY.qty(l.itemId, locId); if (l.qty > have) err(`Only ${have} of ${SY.item(l.itemId).name} at ${SY.loc(locId).name}.`); }
   // Customizable candles are poured to order at the Pour Studio: check every component (incl. the two blend oils) is there
   const need = {};
@@ -20,14 +45,14 @@ O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'C
     if (it.custom) {
       const parts = O.customParts(l.itemId, l.blend, 1);
       const cost = U.sum(Object.entries(parts), ([k, q]) => q * (SY.item(k).avgCost || 0));
-      const gross = l.qty * l.price, lineDisc = gross * (l.discPct || 0) / 100, discount = U.r2(lineDisc + (gross - lineDisc) * (orderDiscPct || 0) / 100);
+      const gross = l.qty * l.price, lineDisc = gross * (l.discPct || 0) / 100, after = (gross - lineDisc) * (1 - (orderDiscPct || 0) / 100), discount = U.r2(gross - after + rewardShare(after));
       return {itemId: l.itemId, name: O.customName(l.blend), blend: l.blend, qty: l.qty, price: l.price, discount, revenue: U.r2(gross - discount), unitCost: U.r4(cost), cogs: U.r2(cost * l.qty)};
     }
     const gross = l.qty * l.price;
     const lineDisc = gross * (l.discPct || 0) / 100;
     const afterLine = gross - lineDisc;
     const orderDisc = afterLine * (orderDiscPct || 0) / 100;
-    const discount = U.r2(lineDisc + orderDisc);
+    const discount = U.r2(lineDisc + orderDisc + rewardShare(afterLine - orderDisc));
     const cost = it.avgCost || 0;
     return {itemId: l.itemId, name: it.name, qty: l.qty, price: l.price, discount, revenue: U.r2(gross - discount), unitCost: U.r4(cost), cogs: U.r2(cost * l.qty)};
   });
@@ -35,7 +60,8 @@ O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'C
   const taxable = subtotal - discount, tax = U.r2(taxable * (+set.taxRate || 0)), total = U.r2(taxable + tax);
   const number = SY.nextNumber('sales', 30000);
   const id = 'R-' + number;
-  const doc = {number, type: 'sale', at: U.now(), locId, customerId, channel, payment, staff: SY.who(), lines: out, subtotal, discount, tax, total, cogs: U.r2(U.sum(out, l => l.cogs)), refOrder};
+  const doc = {number, type: 'sale', at: U.now(), locId, customerId, channel, payment, staff: SY.who(), lines: out, subtotal, discount, tax, total, cogs: U.r2(U.sum(out, l => l.cogs)), refOrder,
+    promo: promo ? String(promo).trim().toUpperCase() : null, promoPct: promo ? orderDiscPct : 0, rewardOff: rewardOff || 0, pointsRedeemed: refOrder ? 0 : (pointsRedeemed || 0)};
   await SY.set('sales', id, doc);
   for (const l of out) {
     if (SY.item(l.itemId)?.custom) { for (const [k, q] of Object.entries(O.customParts(l.itemId, l.blend, l.qty))) await SY.moveStock({itemId: k, locId: 'STU', delta: -q, type: 'issue', ref: id, note: 'Poured to order: ' + l.name}); }
@@ -185,14 +211,18 @@ O.closePO = async id => SY.update('purchaseOrders', id, {status: 'Closed', close
 O.payPO = async id => SY.update('purchaseOrders', id, {paid: true, paidDate: U.today()});
 
 /* ---------- Sales orders ---------- */
-O.createSO = async ({customerId, locId, dueDate, lines, channel = 'Sales order', notes = ''}) => {
+O.createSO = async ({customerId, locId, dueDate, lines, channel = 'Sales order', notes = '', promo = '', rewards = 0}) => {
   lines = lines.filter(l => l.qty > 0); if (!lines.length) err('Add at least one item.');
   if (!customerId) err('Pick a customer.');
+  if (promo && !O.promoPct(promo)) err(`“${promo}” isn’t a valid promo code.`);
+  if (rewards && O.points(customerId).rewards < rewards) err('Not enough reward points.');
+  const dsc = O.discounts(lines.map(l => ({qty: +l.qty, price: +l.price || SY.item(l.itemId).price})), {promo, rewards});
   const number = SY.nextNumber('salesOrders', 7000);
   const id = 'SO-' + number;
   const doc = {number, customerId, locId, dueDate, channel, notes, status: 'Order Placed', createdAt: U.now(), createdBy: SY.who(),
     lines: lines.map(l => ({itemId: l.itemId, qty: +l.qty, price: +l.price || SY.item(l.itemId).price, fulfilled: 0, ...(l.blend ? {blend: l.blend} : {})})),
-    history: [{status: 'Order Placed', at: U.now(), by: SY.who()}]};
+    history: [{status: 'Order Placed', at: U.now(), by: SY.who()}],
+    promo: promo ? String(promo).trim().toUpperCase() : null, promoPct: dsc.pct, rewardOff: dsc.rewardOff, pointsRedeemed: rewards ? rewards * O.REWARD.per : 0};
   await SY.set('salesOrders', id, doc);
   return {id, ...doc};
 };
@@ -202,7 +232,8 @@ O.fulfillSO = async (id, {partial = false} = {}) => {
   const short = lines.filter(l => !SY.item(l.itemId)?.custom && SY.qty(l.itemId, o.locId) < l.qty);
   if (partial) { lines = lines.map(l => SY.item(l.itemId)?.custom ? l : {...l, qty: Math.min(l.qty, Math.max(0, SY.qty(l.itemId, o.locId)))}).filter(l => l.qty > 0); if (!lines.length) err('Nothing on this order is in stock at ' + SY.loc(o.locId).name + ' yet.'); }
   else if (short.length) err('Not enough stock at ' + SY.loc(o.locId).name + ' for: ' + short.map(l => `${SY.item(l.itemId).name} (have ${SY.qty(l.itemId, o.locId)}, need ${l.qty})`).join('; ') + '. Transfer, produce, or ship what’s available.');
-  const r = await O.sale({lines, locId: o.locId, customerId: o.customerId, channel: o.channel || 'Sales order', refOrder: id, payment: 'On account'});
+  const firstSale = !(o.saleIds || []).length;
+  const r = await O.sale({lines, locId: o.locId, customerId: o.customerId, channel: o.channel || 'Sales order', refOrder: id, payment: 'On account', orderDiscPct: o.promoPct || 0, promo: o.promo || '', rewardOff: firstSale ? (o.rewardOff || 0) : 0, pointsRedeemed: 0});
   const newLines = o.lines.map((l, i) => ({...l, fulfilled: (l.fulfilled || 0) + U.sum(lines.filter(x => x.idx === i), x => x.qty)}));
   const done = newLines.every(l => l.fulfilled >= l.qty);
   await SY.update('salesOrders', id, {status: done ? 'Fulfilled' : 'Order Placed', partial: !done, lines: newLines, saleId: r.id, saleIds: [...(o.saleIds || []), r.id], fulfilledAt: done ? U.now() : null,

@@ -208,3 +208,6 @@ tr.tot td{font-weight:700;background:var(--card2)}
 
 @media print{.plabels{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.plabel{display:flex;gap:10px;align-items:center;border:1px dashed #999;padding:8px;break-inside:avoid}.plabel img{width:70px}.plabel svg{display:block;width:230px;height:auto}.plabel span{font-size:9pt}}
 .thumb.wide{object-fit:cover;object-position:center}
+
+.rewards{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:10px 0;background:color-mix(in srgb,var(--accent,#c4621d) 7%,transparent)}
+.rbar{height:8px;border-radius:6px;background:var(--line);overflow:hidden;margin:6px 0 4px}.rbar span{display:block;height:100%;background:var(--accent,#c4621d)}
