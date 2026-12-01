@@ -160,6 +160,9 @@ SY.loadSeed = async (onProgress = () => {}) => {
   // clear transactional collections
   const wipe = [];
   ['sales', 'moves', 'forecasts', 'history', 'purchaseOrders', 'productionOrders', 'salesOrders', 'counts', 'transfers'].forEach(c => Object.keys(S[c]).forEach(id => wipe.push([c, id])));
+  // remove old products and their stock that are no longer in the starting data
+  const keep = new Set(jobs.map(([c, id]) => c + '/' + id));
+  ['items', 'stock'].forEach(c => Object.keys(S[c]).forEach(id => { if (!keep.has(c + '/' + id)) wipe.push([c, id]); }));
   const total = wipe.length + jobs.length; let done = 0;
   const retry = async f => { for (let a = 0; ; a++) { try { return await f(); } catch (e) { if (a >= 4 || !['resource_exhausted', 'unavailable'].includes(e?.code)) throw e; onProgress(done, total, 'Pausing for the database rate limit…'); await U.sleep(3000 * (a + 1)); } } };
   for (const [c, id] of wipe) { await retry(() => SY.del(c, id)); onProgress(++done, total); await U.sleep(30); }
