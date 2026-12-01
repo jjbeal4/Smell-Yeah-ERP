@@ -123,12 +123,26 @@ C.mrp = (opts = {}) => cached('mrp' + JSON.stringify(opts), () => {
   const gross = {}, firstDue = {}, peg = {};
   const fgLeft = {};
   const orders = Object.values(S.salesOrders).filter(o => o.status === 'Order Placed').sort((a, b) => (a.dueDate > b.dueDate ? 1 : -1));
-  const parents = [];
+  const parents = [], pGross = {}, pDue = {}, pPeg = {}, prodPlan = [];
+  const addComp = (itemId, qty, w, reqDate, label) => {
+    if (!qty) return;
+    ((gross[itemId] ||= [0, 0, 0, 0]))[w] += qty;
+    const fd = (firstDue[itemId] ||= [null, null, null, null]); if (!fd[w] || reqDate < fd[w]) fd[w] = reqDate;
+    (peg[itemId] ||= []).push({so: label.so, parent: label.parent, qty, due: reqDate});
+  };
   orders.forEach(o => {
     const w = wk(o.dueDate); if (w < 0) return;
     (o.lines || []).forEach(l => {
       const it = S.items[l.itemId]; if (!it) return;
       let rem = Math.max(0, l.qty - (l.fulfilled || 0)); if (!rem) return;
+      if (opts.levels === 2 && it.bom?.length && !it.custom) {
+        // level 1: collect finished-candle demand; netted against candles on hand + open production below
+        ((pGross[it.id] ||= [0, 0, 0, 0]))[w] += rem;
+        const fd = (pDue[it.id] ||= [null, null, null, null]); if (!fd[w] || o.dueDate < fd[w]) fd[w] = o.dueDate < today ? today : o.dueDate;
+        (pPeg[it.id] ||= []).push('SO-' + o.number);
+        parents.push({so: o.number, soId: o.id, itemId: it.id, qty: rem, due: o.dueDate, week: w});
+        return;
+      }
       if (it.bom?.length) {
         if (opts.netFG) { if (fgLeft[it.id] == null) fgLeft[it.id] = Math.max(0, SY.onHand(it.id) + C.openWOQty(it.id)); const use = Math.min(fgLeft[it.id], rem); fgLeft[it.id] -= use; rem -= use; }
         parents.push({so: o.number, soId: o.id, itemId: it.id, qty: rem, due: o.dueDate, week: w});
@@ -145,6 +159,37 @@ C.mrp = (opts = {}) => cached('mrp' + JSON.stringify(opts), () => {
       }
     });
   });
+  if (opts.levels === 2) {
+    // level 1 netting: finished candles on hand + open production orders, then planned pours released a production lead time early
+    const PL = +SY.settings().productionLeadDays || 2;
+    const wkOf = d => d <= weeks[0].end ? 0 : wk(d);
+    Object.keys(pGross).forEach(pid => {
+      const it = S.items[pid], g = pGross[pid];
+      const sched = [0, 0, 0, 0];
+      Object.values(S.productionOrders).filter(x => x.itemId === pid && ['Planned', 'In Progress'].includes(x.status)).forEach(x => { const w = wkOf(x.dueDate); if (w >= 0) sched[w] += x.status === 'Planned' ? x.qtyPlanned : x.qtyStarted; });
+      let proj = SY.onHand(pid);
+      const pol = C.policy(pid);
+      const wkRows = weeks.map((W, i) => {
+        const begin = proj, avail = begin + sched[i], net = Math.max(0, g[i] - avail);
+        const planned = net > 0 ? (opts.lot === 'EOQ' ? Math.max(Math.ceil(net), Math.ceil(pol?.eoq || 0)) : Math.ceil(net)) : 0;
+        const end = avail + planned - g[i]; proj = end;
+        const due = (pDue[pid] || [])[i] || W.start, release = planned ? U.addDays(due, -PL) : null;
+        return {begin, gross: g[i], receipts: sched[i], net, planned, end, reqDate: due, orderBy: release};
+      });
+      const first = wkRows.find(r => r.planned);
+      prodPlan.push({it, onHand: SY.onHand(pid), L: PL, weeks: wkRows, gross: U.sum(g), receipts: U.sum(sched), totalPlanned: U.sum(wkRows, r => r.planned), firstOrder: first,
+        status: !first ? 'Covered' : first.orderBy < today ? 'Expedite' : first.orderBy <= U.addDays(today, 1) ? 'Pour now' : 'Planned', peg: pPeg[pid] || []});
+      // level 2: each planned pour needs its components on its release (pour) date
+      wkRows.forEach(r => { if (!r.planned) return; const rd = r.orderBy < today ? today : r.orderBy, w = wkOf(rd); if (w < 0) return;
+        it.bom.forEach(b => addComp(b.itemId, r.planned * b.qty, w, rd, {so: 'Planned pour', parent: `${it.name} ×${r.planned} (${(pPeg[pid] || []).join(', ')})`})); });
+    });
+    // production orders already planned (not yet released) will also pull components when they start
+    Object.values(S.productionOrders).filter(x => x.status === 'Planned').forEach(x => { const it = S.items[x.itemId]; if (!it?.bom || it.custom) return;
+      const rd0 = U.addDays(x.dueDate, -PL), rd = rd0 < today ? today : rd0, w = wkOf(rd); if (w < 0) return;
+      it.bom.forEach(b => addComp(b.itemId, x.qtyPlanned * b.qty, w, rd, {so: 'WO-' + x.number, parent: `${it.name} ×${x.qtyPlanned} (planned)`})); });
+    const rk = {Expedite: 0, 'Pour now': 1, Planned: 2, Covered: 3};
+    prodPlan.sort((a, b) => rk[a.status] - rk[b.status] || a.it.name.localeCompare(b.it.name));
+  }
   const rows = [];
   const ids = opts.showAll ? Object.values(S.items).filter(i => i.type !== 'finished').map(i => i.id) : Object.keys(gross);
   ids.forEach(id => {
@@ -178,7 +223,7 @@ C.mrp = (opts = {}) => cached('mrp' + JSON.stringify(opts), () => {
   });
   const rank = {Expedite: 0, 'Order now': 1, Planned: 2, Covered: 3};
   rows.sort((a, b) => rank[a.status] - rank[b.status] || a.it.name.localeCompare(b.it.name));
-  return {weeks, rows, parents, horizonEnd};
+  return {weeks, rows, parents, horizonEnd, prodPlan, levels: opts.levels === 2 ? 2 : 1};
 });
 
 /* ---------- finance ---------- */

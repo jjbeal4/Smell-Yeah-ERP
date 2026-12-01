@@ -196,3 +196,14 @@ tr.tot td{font-weight:700;background:var(--card2)}
 
 [hidden]{display:none!important}
 .lastc{font:600 15px/1.6 Barlow;margin-top:6px}
+
+.cam{position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:4/3;max-height:52vh}
+.cam video{width:100%;height:100%;object-fit:cover;display:block}
+.cam-guide{position:absolute;left:5%;right:5%;top:20%;bottom:20%;border:3px solid rgba(255,255,255,.85);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.35)}
+.cam-guide::after{content:"";position:absolute;left:4%;right:4%;top:50%;height:2px;background:#e4572e;box-shadow:0 0 8px #e4572e;animation:scanline 1.6s ease-in-out infinite}
+@keyframes scanline{0%,100%{transform:translateY(-34px)}50%{transform:translateY(34px)}}
+@media (prefers-reduced-motion:reduce){.cam-guide::after{animation:none}}
+.cam-msg{position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#fff;font-weight:600;text-shadow:0 1px 3px #000}
+.cam-msg.hit{color:#7fe08a}
+
+@media print{.plabels{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.plabel{display:flex;gap:10px;align-items:center;border:1px dashed #999;padding:8px;break-inside:avoid}.plabel img{width:70px}.plabel svg{display:block;width:230px;height:auto}.plabel span{font-size:9pt}}
