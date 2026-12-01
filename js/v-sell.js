@@ -315,7 +315,12 @@ UI.register('returns', {title: 'Returns & Exchanges', sub: 'Returned items go ba
         <div><span>Tax</span><span>${U.money(net * rate)}</span></div><div class="grand"><span>${net * (1 + rate) < 0 ? 'Refund to customer' : 'Customer pays'}</span><span>${U.money(Math.abs(net * (1 + rate)))}</span></div></div>
       <div class="row end" style="margin-top:12px"><button class="btn" data-rclear>Clear</button><button class="btn pri" data-rgo ${st.lines.length ? '' : 'disabled'}>Process ${st.mode}</button></div>
     </div>
-    <div class="stack">${UI.kpi('Quality-related returns', `${U.num(U.sum(qret.filter(l => l.quality || /Quality/.test(l.reason)), l => -l.qty))} units`, `of ${U.num(U.sum(qret, l => -l.qty))} returned units · ${U.money(U.sum(qret, l => l.writeoff || 0))} written off`)}
+    <div class="stack">${(reqs => `<div class="card"><div class="row between"><h3 style="margin:0">Customer return requests</h3>${reqs.length ? UI.badge(reqs.length + ' waiting', 'warn') : ''}</div>
+        ${reqs.length ? reqs.map(([id, r]) => `<div class="small" style="padding:8px 0;border-bottom:1px dashed var(--line)"><div class="row between"><b>${esc(id)} · ${r.type === 'exchange' ? 'Exchange' : 'Return'}</b><button class="btn sm pri" data-rma="${id}">Process</button></div>
+          ${esc(S.customers[r.customerId]?.name || '')} · SO-${S.salesOrders[r.soId]?.number || ''} · at ${esc(SY.loc(r.locId)?.short || '')}<br>${r.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name)}${l.replaceWith ? ' → ' + esc(SY.item(l.replaceWith)?.name) : ''} — <i>${esc(l.reason)}</i>${l.quality ? ' ' + UI.badge('quality', 'bad') : ''}`).join('<br>')}</div>`).join('')
+        : '<div class="empty small">No requests. Customers start returns from My orders in the online shop.</div>'}
+        <button class="btn sm scanbtn" data-scanrma style="margin-top:8px">${UI.icon('scan')} Scan return code</button></div>`)(Object.entries(S.rmas).filter(([, r]) => r.status === 'Requested').sort((a, b) => a[1].number - b[1].number))}
+      ${UI.kpi('Quality-related returns', `${U.num(U.sum(qret.filter(l => l.quality || /Quality/.test(l.reason)), l => -l.qty))} units`, `of ${U.num(U.sum(qret, l => -l.qty))} returned units · ${U.money(U.sum(qret, l => l.writeoff || 0))} written off`)}
       <div class="card"><h3>Recent returns & exchanges</h3>${rets.length ? rets.slice(0, 12).map(([id, s]) => `<div class="small" style="padding:7px 0;border-bottom:1px dashed var(--line)"><b>${s.type === 'exchange' ? 'Exchange' : 'Return'} #${s.number}</b> · ${U.fmtTime(s.at)} · ${U.money(s.total)}<br>${s.lines.map(l => `${l.qty}× ${esc(l.name)}${l.reason ? ` — <i>${esc(l.reason)}</i> (${l.disposition === 'scrap' ? 'scrapped' : 'to ' + (SY.loc(l.restockLoc)?.short || 'stock')})` : ''}`).join('<br>')}</div>`).join('') : '<div class="empty">No returns yet.</div>'}</div></div></div>`;
   },
   after(el) {
@@ -334,6 +339,8 @@ UI.register('returns', {title: 'Returns & Exchanges', sub: 'Returned items go ba
     el.querySelectorAll('[data-erm]').forEach(b => b.onclick = () => { st.ex.splice(b.dataset.erm, 1); r(); });
     el.querySelector('[data-scanrcpt]').onclick = () => UI.scan({title: 'Scan the receipt barcode', hint: 'The barcode is at the bottom of every receipt.', onRaw: code => { code = String(code).trim().toUpperCase(); const s = S.sales[code]; if (!s || s.type !== 'sale') return null; Object.assign(st, {orig: code, loc: s.locId, lines: []}); setTimeout(r, 450); return 'Receipt #' + s.number; }, onCode: () => UI.toast('That’s an item — scan the barcode at the bottom of the receipt.', 'bad')});
     el.querySelector('[data-scanret]').onclick = () => UI.scan({title: 'Scan returned item', onCode: it => UI.views.returns.onScan(it)});
+    el.querySelectorAll('[data-rma]').forEach(b => b.onclick = () => UI.processRMA(b.dataset.rma));
+    el.querySelector('[data-scanrma]').onclick = () => UI.scan({title: 'Scan return code', hint: 'Scan the QR code on the customer’s phone.', onRaw: UI.openDoc, onCode: () => UI.toast('That’s an item — scan the customer’s return code.', 'bad')});
     el.querySelector('[data-rclear]').onclick = () => { Object.assign(st, {orig: '', lines: [], ex: []}); r(); };
     el.querySelector('[data-rgo]').onclick = e => UI.run(e.currentTarget, async () => {
       const orig = st.orig ? S.sales[st.orig] : null;
@@ -343,4 +350,24 @@ UI.register('returns', {title: 'Returns & Exchanges', sub: 'Returned items go ba
     });
   }});
 const unitRev = (l, orig) => { const ol = orig?.lines.find(x => x.itemId === l.itemId); return ol ? ol.revenue / ol.qty : SY.item(l.itemId).price; };
+
+/* staff: finish a customer's online return / exchange request */
+UI.processRMA = id => {
+  const r = S.rmas[id]; if (!r) return;
+  const o = S.salesOrders[r.soId], c = S.customers[r.customerId];
+  const disp = r.lines.map(l => SY.item(l.itemId)?.custom ? 'scrap' : l.quality ? 'studio' : 'restock');
+  const nm = l => SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name;
+  const m = UI.modal({title: `${id} · ${r.type === 'exchange' ? 'Exchange' : 'Return'} for ${esc(c?.name || '')}`, wide: true, body: `<div class="stack">
+    <div class="small muted">From order SO-${o?.number} · requested ${U.fmtTime(r.createdAt)} · returned at ${esc(SY.loc(r.locId)?.name)}</div>
+    ${r.status !== 'Requested' ? `<div class="note">This request is ${esc(r.status.toLowerCase())}.</div>` : ''}
+    ${r.lines.map((l, i) => `<div class="card flat" style="padding:10px"><div class="row between"><b>${l.qty}× ${esc(nm(l))}</b>${l.quality ? UI.badge('Quality failure', 'bad') : UI.badge('Not a defect', 'info')}</div>
+      <div class="small">Reason: <b>${esc(l.reason)}</b>${l.replaceWith ? ` · Swap for <b>${esc(SY.item(l.replaceWith)?.name)}</b> (${SY.qty(l.replaceWith, r.locId)} in stock here)` : ''}</div>
+      <div style="margin-top:6px"><label>Inspect & decide</label><select data-d="${i}"><option value="restock" ${disp[i] === 'restock' ? 'selected' : ''}>Good condition – restock at ${esc(SY.loc(r.locId)?.short)}</option><option value="studio" ${disp[i] === 'studio' ? 'selected' : ''}>Send to Pour Studio – quality inspection / rework</option><option value="scrap" ${disp[i] === 'scrap' ? 'selected' : ''}>Scrap – write off the cost</option></select></div></div>`).join('')}
+    <div class="note small">Processing reverses the revenue and cost of goods from the original sale (at the price the customer actually paid), puts good items back in stock, and ${r.type === 'exchange' ? 'takes the replacement candles out of stock at the same price — an even swap.' : 'records the refund.'} The customer’s reward points adjust automatically.</div></div>`,
+    foot: r.status === 'Requested' ? `<button class="btn ghost danger" data-dec>Decline</button><button class="btn" data-x>Close</button><button class="btn pri" data-go>Process ${r.type}</button>` : `<button class="btn" data-x>Close</button>`});
+  m.$$('[data-d]').forEach(x => x.onchange = () => { disp[x.dataset.d] = x.value; });
+  m.$('[data-x]').onclick = m.close;
+  m.$('[data-dec]') && (m.$('[data-dec]').onclick = async () => { if (await UI.confirm('Decline this request?', 'The customer will see it as declined. Nothing changes in stock or revenue.', 'Decline')) { await O.setRMAStatus(id, 'Declined'); m.close(); UI.toast('Request declined'); } });
+  m.$('[data-go]') && (m.$('[data-go]').onclick = e => UI.run(e.currentTarget, async () => { const res = await O.processRMA(id, Object.fromEntries(disp.map((d, i) => [i, d]))); m.close(); UI.render(true); if (res[0]) UI.receipt(res[0]); }));
+};
 }

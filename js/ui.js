@@ -50,6 +50,7 @@ UI.openDoc = code => {
   code = String(code).trim().toUpperCase();
   if (S.sales[code]) { setTimeout(() => UI.receipt({id: code, ...S.sales[code]}), 450); return 'Receipt ' + code; }
   if (S.salesOrders[code]) { setTimeout(() => UI.soDetail?.(code), 450); return 'Order ' + code; }
+  if (S.rmas?.[code]) { setTimeout(() => UI.processRMA?.(code), 450); return 'Return request ' + code; }
   return null;
 };
 UI.qr = (text, size = 4) => { try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({cellSize: size, margin: 2}); } catch { return ''; } };
@@ -307,7 +308,7 @@ UI.render = (soft) => {
       <div><header class="top" id="top"></header><main class="main" id="main"></main></div></div>`;
   }
   const counts = {orders: Object.values(S.salesOrders).filter(o => o.status === 'Order Placed').length, purchasing: Object.values(S.purchaseOrders).filter(p => p.status === 'Order Sent').length,
-    production: Object.values(S.productionOrders).filter(w => ['Planned', 'In Progress'].includes(w.status)).length, replenish: C_low()};
+    returns: Object.values(S.rmas).filter(r => r.status === 'Requested').length, production: Object.values(S.productionOrders).filter(w => ['Planned', 'In Progress'].includes(w.status)).length, replenish: C_low()};
   document.getElementById('nav').innerHTML = UI.groups.filter(([, ids]) => ids.some(i => UI.views[i] && !(window.SY_AI_OFF && UI.views[i].ai) && UI.can(i))).map(([g, ids]) => `<div class="nav-h">${g}</div>` + ids.filter(i => UI.views[i] && !(window.SY_AI_OFF && UI.views[i].ai) && UI.can(i)).map(i => `<a href="#${i}" class="${i === id ? 'on' : ''}">${UI.icon(UI.views[i].icon)}<span>${UI.views[i].nav || UI.views[i].title}</span>${counts[i] ? `<span class="pill">${counts[i]}</span>` : ''}</a>`).join('')).join('');
   const st = SY.status;
   document.getElementById('top').innerHTML = `<button class="btn ghost menu-btn" aria-label="Menu" data-menu>${UI.icon('menu')}</button>
