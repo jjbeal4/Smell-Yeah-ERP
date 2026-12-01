@@ -68,8 +68,8 @@ for code, name, desc, oc, pop, season in scents:
 add("CMP-LBL-CUSTOM", "Printed label – Customizable (blank)", "component", "ea", 0.24, 0.45, 6, "SUP-BPL", "Labels")
 
 # Resale accessories (bought, sold as-is)
-add("ACC-MATCH", "Cabin matches (tin)", "resale", "ea", 1.10, 4.00, 5, "SUP-WWS", "Accessories")
-add("ACC-TRIM", "Steel wick trimmer", "resale", "ea", 3.20, 9.00, 5, "SUP-WWS", "Accessories")
+add("ACC-MATCH", "Cabin matches (tin)", "resale", "ea", 1.10, 4.00, 5, "SUP-WWS", "Accessories", image="assets/products/ACC-MATCH.jpg")
+add("ACC-TRIM", "Steel wick trimmer", "resale", "ea", 3.20, 9.00, 5, "SUP-WWS", "Accessories", image="assets/products/ACC-TRIM.jpg")
 
 OIL_OZ = 1.2
 def bom(code):
