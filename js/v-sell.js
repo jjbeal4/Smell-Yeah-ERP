@@ -275,7 +275,7 @@ UI.register('orders', {title: 'Sales Orders', sub: 'Order Placed → Fulfilled �
   after(el) {
     el.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { soState().f = b.dataset.f; UI.render(true); });
     el.querySelector('[data-new]').onclick = () => soForm();
-    el.querySelector('[data-scanpick]').onclick = () => UI.scan({title: 'Scan customer pickup code', hint: 'Scan the QR code on the customer’s phone or the barcode on a pick list.', onRaw: UI.openDoc, onCode: it => UI.toast('That’s an item barcode — scan the order’s pickup code.', 'bad')});
+    el.querySelector('[data-scanpick]').onclick = () => UI.scan({title: 'Scan customer pickup code', hint: 'Scan the pickup barcode on the customer’s phone or the barcode on a pick list.', onRaw: UI.openDoc, onCode: it => UI.toast('That’s an item barcode — scan the order’s pickup code.', 'bad')});
     el.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => soDetail(tr.dataset.k));
   }});
 UI.soDetail = id => soDetail(id);
@@ -396,7 +396,7 @@ UI.register('returns', {title: 'Returns & Exchanges', sub: 'Returned items go ba
     el.querySelector('[data-scanrcpt]').onclick = () => UI.scan({title: 'Scan the receipt barcode', hint: 'The barcode is at the bottom of every receipt.', onRaw: code => { code = String(code).trim().toUpperCase(); const s = S.sales[code]; if (!s || s.type !== 'sale') return null; Object.assign(st, {orig: code, loc: s.locId, lines: []}); setTimeout(r, 450); return 'Receipt #' + s.number; }, onCode: () => UI.toast('That’s an item — scan the barcode at the bottom of the receipt.', 'bad')});
     el.querySelector('[data-scanret]').onclick = () => UI.scan({title: 'Scan returned item', onCode: it => UI.views.returns.onScan(it)});
     el.querySelectorAll('[data-rma]').forEach(b => b.onclick = () => UI.processRMA(b.dataset.rma));
-    el.querySelector('[data-scanrma]').onclick = () => UI.scan({title: 'Scan return code', hint: 'Scan the QR code on the customer’s phone.', onRaw: UI.openDoc, onCode: () => UI.toast('That’s an item — scan the customer’s return code.', 'bad')});
+    el.querySelector('[data-scanrma]').onclick = () => UI.scan({title: 'Scan return code', hint: 'Scan the return barcode on the customer’s phone.', onRaw: UI.openDoc, onCode: () => UI.toast('That’s an item — scan the customer’s return code.', 'bad')});
     el.querySelector('[data-rclear]').onclick = () => { Object.assign(st, {orig: '', lines: [], ex: []}); r(); };
     el.querySelector('[data-rgo]').onclick = e => UI.run(e.currentTarget, async () => {
       const orig = st.orig ? S.sales[st.orig] : null;
