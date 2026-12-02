@@ -68,9 +68,18 @@ UI.moveText = moveText;
 
 /* ================= POINT OF SALE ================= */
 const pos = () => UI.vs('pos', {cart: [], loc: 'STR', cust: '', promo: '', rewards: 0, pay: 'Card', q: '', cat: 'all'});
-const addToCart = (it, n = 1, blend = null) => {
+const addToCart = (it, n = 1, blend = null, parts = null) => {
   const st = pos();
-  if (!['finished', 'resale'].includes(it.type)) { UI.toast(`${it.name} is a raw material — not sold at the register.`, 'bad'); return; }
+  if (!['finished', 'resale', 'kit'].includes(it.type)) { UI.toast(`${it.name} is a raw material — not sold at the register.`, 'bad'); return; }
+  if (it.type === 'kit') {
+    if (!parts) { UI.kitPicker(it, st.loc, p => addToCart(it, n, null, p)); return; }
+    const key = it.id + ':' + parts.map(p => p.itemId + 'x' + p.qty).join('+');
+    const l = st.cart.find(x => x.parts && (x.itemId + ':' + x.parts.map(p => p.itemId + 'x' + p.qty).join('+')) === key);
+    const have = SY.lineAvail({itemId: it.id, parts}, st.loc), inCart = l ? l.qty : 0;
+    if (inCart + n > have) { UI.toast(`Only enough parts for ${have} of that ${it.name} at ${SY.loc(st.loc).short}.`, 'bad'); return; }
+    if (l) l.qty += n; else st.cart.push({itemId: it.id, qty: n, price: it.price, discPct: 0, parts});
+    UI.render(true); return;
+  }
   if (it.custom && !blend) { UI.blendPicker(b => addToCart(it, n, b)); return; }
   const key = it.id + (blend ? ':' + blend.join('+') : '');
   const l = st.cart.find(x => (x.itemId + (x.blend ? ':' + x.blend.join('+') : '')) === key);
@@ -131,6 +140,20 @@ UI.blendPicker = (onPick, title = 'Build your blend') => {
   m.$('[data-x]').onclick = m.close;
   m.$('[data-ok]').onclick = () => { const a = m.$('#bl-a').value, b = m.$('#bl-b').value; if (a === b) { m.$('[data-msg]').innerHTML = UI.badge('Pick two different scents', 'bad'); return; } m.close(); onPick([a, b]); };
 };
+UI.kitPicker = (kit, locId, onPick) => {
+  const slots = kit.kit.filter(x => !x.itemId), fixed = kit.kit.filter(x => x.itemId);
+  const nPick = U.sum(slots, x => x.qty || 1), cands = SY.itemsList(i => i.type === 'finished' && !i.custom);
+  const value = U.sum(fixed, f => (f.qty || 1) * SY.item(f.itemId).price) + nPick * (cands[0]?.price || 24);
+  const m = UI.modal({title: kit.name, body: `<p class="muted" style="margin-top:0">${esc(kit.desc || '')}</p>
+    <div class="note small">Separately ${U.money(value)} → bundle <b>${U.money(kit.price)}</b> · save ${U.money(value - kit.price)}</div>
+    ${fixed.length ? `<div class="small" style="margin:10px 0 4px"><b>Always included:</b> ${fixed.map(f => `${f.qty || 1}× ${esc(SY.item(f.itemId).name)}`).join(', ')}</div>` : ''}
+    <div class="fields">${Array.from({length: nPick}, (_, i) => `<div><label for="kp-${i}">Candle ${nPick > 1 ? i + 1 : ''}</label><select id="kp-${i}">${cands.map((c, j) => `<option value="${c.id}" ${j === i % cands.length ? 'selected' : ''}>${esc(c.name)} — ${esc(c.scent)}${locId ? ` (${SY.qty(c.id, locId)} here)` : ''}</option>`).join('')}</select></div>`).join('')}</div>
+    <div data-msg class="small" style="margin-top:8px"></div>`, foot: `<button class="btn" data-x>Cancel</button><button class="btn pri" data-ok>Add ${esc(kit.name)}</button>`});
+  m.$('[data-x]').onclick = m.close;
+  m.$('[data-ok]').onclick = () => { const picks = Array.from({length: nPick}, (_, i) => m.$('#kp-' + i).value), parts = O.kitParts(kit.id, picks);
+    if (locId) { const short = parts.filter(p => SY.qty(p.itemId, locId) < p.qty); if (short.length) { m.$('[data-msg]').innerHTML = UI.badge('Not enough at ' + SY.loc(locId).short + ': ' + short.map(p => SY.item(p.itemId).name).join(', '), 'bad'); return; } }
+    m.close(); onPick(parts); };
+};
 const cartTotals = () => {
   const st = pos(), rate = +SY.settings().taxRate || 0;
   const d = O.discounts(st.cart, {promo: O.promoPct(st.promo) ? st.promo : '', rewards: st.cust ? st.rewards : 0});
@@ -141,22 +164,22 @@ UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completin
   onScan: it => { UI.go('pos'); addToCart(it); },
   render() {
     const st = pos(), t = cartTotals();
-    const sellables = SY.itemsList(i => i.type === 'finished' || i.type === 'resale')
-      .filter(i => st.cat === 'all' || (st.cat === 'candles' ? i.type === 'finished' : i.type === 'resale'))
+    const sellables = SY.itemsList(i => i.type === 'finished' || i.type === 'resale' || i.type === 'kit')
+      .filter(i => st.cat === 'all' || (st.cat === 'candles' ? i.type === 'finished' : st.cat === 'kits' ? i.type === 'kit' : i.type === 'resale'))
       .filter(i => !st.q || (i.name + i.sku + i.barcode).toLowerCase().includes(st.q.toLowerCase()));
     return `<div class="pos">
       <div class="stack">
         <div class="row"><input id="pos-q" placeholder="Search items or type a barcode…" value="${esc(st.q)}" style="flex:1;min-width:200px">
           <button class="btn scanbtn" data-scanpos>${UI.icon('scan')} Scan to add</button></div>
-        <div class="seg">${[['all', 'All'], ['candles', 'Candles'], ['acc', 'Accessories']].map(([k, l]) => `<button data-cat="${k}" class="${st.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-        <div class="tiles">${sellables.map(i => { const q = SY.qty(i.id, st.loc); return `<button class="tile ${q <= 0 && !i.custom ? 'out' : ''}" data-add="${i.id}">
-          ${UI.thumb(i)}<b>${esc(i.name)}</b><span class="q">${i.custom ? 'Poured to order · pick 2 scents' : esc(i.scent ? i.scent + ' · ' : '') + q + ' at ' + SY.loc(st.loc)?.short}</span><span class="p">${U.money(i.price)}</span></button>`; }).join('') || '<div class="empty">No items match.</div>'}</div>
+        <div class="seg">${[['all', 'All'], ['candles', 'Candles'], ['kits', 'Bundles'], ['acc', 'Accessories']].map(([k, l]) => `<button data-cat="${k}" class="${st.cat === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="tiles">${sellables.map(i => { const q = SY.qty(i.id, st.loc); return `<button class="tile ${q <= 0 && !i.custom && i.type !== 'kit' ? 'out' : ''}" data-add="${i.id}">
+          ${UI.thumb(i)}<b>${esc(i.name)}</b><span class="q">${i.type === 'kit' ? esc(i.tagline || 'Bundle') : i.custom ? 'Poured to order · pick 2 scents' : esc(i.scent ? i.scent + ' · ' : '') + q + ' at ' + SY.loc(st.loc)?.short}</span><span class="p">${U.money(i.price)}</span></button>`; }).join('') || '<div class="empty">No items match.</div>'}</div>
       </div>
       <div class="card" style="position:sticky;top:90px">
         <div class="fields" style="margin-bottom:6px">
           <div><label for="pos-loc">Register location</label><select id="pos-loc">${UI.locOptions(st.loc, l => l.sellable)}</select></div>
           <div><label for="pos-cust">Customer</label><select id="pos-cust">${UI.custOptions(st.cust)}</select></div></div>
-        <div>${st.cart.length ? st.cart.map((l, i) => { const it = SY.item(l.itemId); return `<div class="cart-line"><div><b>${esc(it.custom ? O.customName(l.blend) : it.name)}</b><div class="small muted">${U.money(l.price)} ea</div></div>
+        <div>${st.cart.length ? st.cart.map((l, i) => { const it = SY.item(l.itemId); return `<div class="cart-line"><div><b>${esc(O.lineName(l))}</b><div class="small muted">${U.money(l.price)} ea</div></div>
           <div class="qty"><button data-dec="${i}" aria-label="Less">−</button><span>${l.qty}</span><button data-inc="${i}" aria-label="More">+</button></div>
           <b class="nowrap">${U.money(l.qty * l.price)}</b></div>`; }).join('') : '<div class="empty">Scan or tap an item to start a sale.</div>'}</div>
         ${UI.promoBox('pos', st.promo)}
@@ -175,7 +198,7 @@ UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completin
     el.querySelector('[data-scanpos]').onclick = () => UI.scan({title: 'Scan to add', keepOpen: true, hint: 'Keep scanning — each item is added to the cart. Close when done.', onCode: it => addToCart(it)});
     el.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { st.cat = b.dataset.cat; UI.render(true); });
     el.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addToCart(SY.item(b.dataset.add)));
-    el.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { const l = st.cart[b.dataset.inc]; addToCart(SY.item(l.itemId), 1, l.blend || null); });
+    el.querySelectorAll('[data-inc]').forEach(b => b.onclick = () => { const l = st.cart[b.dataset.inc]; addToCart(SY.item(l.itemId), 1, l.blend || null, l.parts || null); });
     el.querySelectorAll('[data-dec]').forEach(b => b.onclick = () => { const l = st.cart[b.dataset.dec]; l.qty--; if (l.qty <= 0) st.cart.splice(b.dataset.dec, 1); UI.render(true); });
     UI.promoWire(el, 'pos', v => { st.promo = v; UI.pending = false; UI.render(true); });
     UI.rewardsWire(el, 'pos', n => { st.rewards = n; UI.pending = false; UI.render(true); });
@@ -223,7 +246,7 @@ UI.register('orders', {title: 'Sales Orders', sub: 'Order Placed → Fulfilled �
     el.querySelectorAll('tr.click').forEach(tr => tr.onclick = () => soDetail(tr.dataset.k));
   }});
 UI.soDetail = id => soDetail(id);
-const soShort = o => o.lines.filter(l => !SY.item(l.itemId)?.custom).map(l => ({...l, need: l.qty - (l.fulfilled || 0), have: SY.qty(l.itemId, o.locId)})).filter(l => l.need > l.have);
+const soShort = o => o.lines.filter(l => !SY.item(l.itemId)?.custom).map(l => ({...l, need: l.qty - (l.fulfilled || 0), have: SY.lineAvail(l, o.locId)})).filter(l => l.need > l.have);
 const stockBadge = o => { const s = soShort(o); return s.length ? UI.badge(`${s.length} short`, 'warn') : UI.badge('Ready to fulfill', 'ok'); };
 
 const soForm = (pref = {}) => {
@@ -265,17 +288,17 @@ const soDetail = id => {
   const m = UI.modal({title: `SO-${o.number} · ${esc(S.customers[o.customerId]?.name || '')}`, wide: true, body: `<div class="stack">
     <div class="row">${UI.status(o.status)} ${UI.badge(o.channel)} <span class="muted small">Due ${U.fmtDate(o.dueDate)} · from ${esc(SY.loc(o.locId)?.name)} · created ${U.fmtTime(o.createdAt)} by ${esc(o.createdBy)}</span></div>
     ${o.notes ? `<div class="note">${esc(o.notes)}</div>` : ''}
-    ${UI.table([{h: 'Item', f: l => esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name)}, {h: 'Qty', n: 1, f: l => l.qty}, {h: 'Price', n: 1, f: l => U.money(l.price)}, {h: 'Line', n: 1, f: l => U.money(l.qty * l.price)},
-      {h: `On hand @ ${esc(SY.loc(o.locId)?.short)}`, n: 1, f: l => SY.qty(l.itemId, o.locId)},
-      {h: 'Availability', f: l => { if (o.status !== 'Order Placed') return `${l.fulfilled || 0} fulfilled`; if (SY.item(l.itemId)?.custom) return UI.badge('Poured to order', 'info'); const need = l.qty - (l.fulfilled || 0), h = SY.qty(l.itemId, o.locId); if (h >= need) return UI.badge('Ready', 'ok'); const a = C.availability(l.itemId), elsewhere = C.sellableOnHand(l.itemId) - h; return `${UI.badge(`Backordered ${need - h}`, 'warn')}<div class="small muted">${elsewhere > 0 ? `${elsewhere} at other locations — transfer · ` : ''}est. ${U.fmtShort(a.eta || U.addDays(U.today(), C.leadTime(SY.item(l.itemId))))}${a.source ? ' via ' + esc(a.source) : ''}</div>`; }}], o.lines)}
+    ${UI.table([{h: 'Item', f: l => esc(O.lineName(l)) + (l.parts ? `<div class="small muted">${l.parts.map(p => `${p.qty}× ${esc(SY.item(p.itemId)?.name)}`).join(' + ')}</div>` : '')}, {h: 'Qty', n: 1, f: l => l.qty}, {h: 'Price', n: 1, f: l => U.money(l.price)}, {h: 'Line', n: 1, f: l => U.money(l.qty * l.price)},
+      {h: `On hand @ ${esc(SY.loc(o.locId)?.short)}`, n: 1, f: l => l.parts ? `${SY.lineAvail(l, o.locId)} kits` : SY.qty(l.itemId, o.locId)},
+      {h: 'Availability', f: l => { if (o.status !== 'Order Placed') return `${l.fulfilled || 0} fulfilled`; if (SY.item(l.itemId)?.custom) return UI.badge('Poured to order', 'info'); const need = l.qty - (l.fulfilled || 0), h = SY.lineAvail(l, o.locId); if (l.parts) return h >= need ? UI.badge('Ready', 'ok') : UI.badge(`Short parts for ${need - h}`, 'warn'); if (h >= need) return UI.badge('Ready', 'ok'); const a = C.availability(l.itemId), elsewhere = C.sellableOnHand(l.itemId) - h; return `${UI.badge(`Backordered ${need - h}`, 'warn')}<div class="small muted">${elsewhere > 0 ? `${elsewhere} at other locations — transfer · ` : ''}est. ${U.fmtShort(a.eta || U.addDays(U.today(), C.leadTime(SY.item(l.itemId))))}${a.source ? ' via ' + esc(a.source) : ''}</div>`; }}], o.lines)}
     <div><h3>Status history</h3>${(o.history || []).map(h => `<div class="small">${UI.status(h.status)} ${U.fmtTime(h.at)} · ${esc(h.by)}</div>`).join('')}</div></div>`,
-    foot: o.status === 'Order Placed' ? `<button class="btn danger" data-cx>Cancel order</button><button class="btn" data-pick>Print pick list</button>${short.filter(s => SY.item(s.itemId).bom).length ? '<button class="btn" data-make>Production orders for shortages</button>' : ''}${short.length && o.lines.some(l => SY.qty(l.itemId, o.locId) > 0 && l.qty > (l.fulfilled || 0)) ? '<button class="btn" data-part>Ship what’s in stock</button>' : ''}<button class="btn pri" data-ful ${short.length ? 'disabled title="Not enough stock at this location"' : ''}>Fulfill order</button>`
+    foot: o.status === 'Order Placed' ? `<button class="btn danger" data-cx>Cancel order</button><button class="btn" data-pick>Print pick list</button>${short.filter(s => SY.item(s.itemId).bom).length ? '<button class="btn" data-make>Production orders for shortages</button>' : ''}${short.length && o.lines.some(l => SY.lineAvail(l, o.locId) > 0 && l.qty > (l.fulfilled || 0)) ? '<button class="btn" data-part>Ship what’s in stock</button>' : ''}<button class="btn pri" data-ful ${short.length ? 'disabled title="Not enough stock at this location"' : ''}>Fulfill order</button>`
       : o.status === 'Fulfilled' ? `<button class="btn pri" data-close>Close order</button>` : ''});
   m.$('[data-cx]') && (m.$('[data-cx]').onclick = async e => { if (await UI.confirm('Cancel order?', `SO-${o.number} will be cancelled and removed from MRP demand.`, 'Cancel order')) UI.run(null, () => O.setSOStatus(id, 'Cancelled'), 'Order cancelled').then(m.close); });
   m.$('[data-ful]') && (m.$('[data-ful]').onclick = e => UI.run(e.currentTarget, async () => { const r = await O.fulfillSO(id); m.close(); UI.receipt(r); }));
   m.$('[data-part]') && (m.$('[data-part]').onclick = e => UI.run(e.currentTarget, async () => { const r = await O.fulfillSO(id, {partial: true}); m.close(); UI.receipt(r); }, 'Shipped what’s in stock — the rest stays on backorder'));
   m.$('[data-pick]') && (m.$('[data-pick]').onclick = () => UI.print(`<h2>Pick list · SO-${o.number}</h2><p><b>Customer:</b> ${esc(S.customers[o.customerId]?.name || '')} &nbsp; <b>Pick from:</b> ${esc(SY.loc(o.locId).name)} &nbsp; <b>Due:</b> ${U.fmtDate(o.dueDate)}${o.notes ? '<br><b>Notes:</b> ' + esc(o.notes) : ''}</p>
-    <table><thead><tr><th>✓</th><th>Item</th><th>SKU</th><th class="n">Qty to pick</th><th class="n">On shelf</th></tr></thead><tbody>${o.lines.filter(l => l.qty > (l.fulfilled || 0)).map(l => `<tr><td style="width:30px"></td><td>${esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) + ' (pour at Studio)' : SY.item(l.itemId)?.name)}</td><td>${l.itemId}</td><td class="n">${l.qty - (l.fulfilled || 0)}</td><td class="n">${SY.item(l.itemId)?.custom ? '—' : SY.qty(l.itemId, o.locId)}</td></tr>`).join('')}</tbody></table>
+    <table><thead><tr><th>✓</th><th>Item</th><th>SKU</th><th class="n">Qty to pick</th><th class="n">On shelf</th></tr></thead><tbody>${o.lines.filter(l => l.qty > (l.fulfilled || 0)).flatMap(l => l.parts ? l.parts.map(p => ({itemId: p.itemId, q: p.qty * (l.qty - (l.fulfilled || 0)), nm: SY.item(p.itemId)?.name + ' — for ' + O.lineName(l)})) : [{itemId: l.itemId, q: l.qty - (l.fulfilled || 0), nm: SY.item(l.itemId)?.custom ? O.customName(l.blend) + ' (pour at Studio)' : SY.item(l.itemId)?.name, custom: SY.item(l.itemId)?.custom}]).map(x => `<tr><td style="width:30px"></td><td>${esc(x.nm)}</td><td>${x.itemId}</td><td class="n">${x.q}</td><td class="n">${x.custom ? '—' : SY.qty(x.itemId, o.locId)}</td></tr>`).join('')}</tbody></table>
     <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:24px"><p>Picked by: <span class="blank" style="min-width:200px"></span></p>${UI.barcodeSVG('SO-' + o.number, {height: 40, width: 1.6})}</div>`, 'Pick list'));
   m.$('[data-close]') && (m.$('[data-close]').onclick = e => UI.run(e.currentTarget, async () => { await O.setSOStatus(id, 'Closed'); m.close(); }, 'Order closed'));
   m.$('[data-make]') && (m.$('[data-make]').onclick = e => UI.run(e.currentTarget, async () => { for (const s of short.filter(s => SY.item(s.itemId).bom)) await O.createWO({itemId: s.itemId, qty: s.need - s.have, dueDate: U.addDays(o.dueDate, -1), notes: 'For SO-' + o.number}); m.close(); }, 'Production orders created — see Production'));
@@ -356,7 +379,7 @@ UI.processRMA = id => {
   const r = S.rmas[id]; if (!r) return;
   const o = S.salesOrders[r.soId], c = S.customers[r.customerId];
   const disp = r.lines.map(l => SY.item(l.itemId)?.custom ? 'scrap' : l.quality ? 'studio' : 'restock');
-  const nm = l => SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name;
+  const nm = l => O.lineName(l);
   const m = UI.modal({title: `${id} · ${r.type === 'exchange' ? 'Exchange' : 'Return'} for ${esc(c?.name || '')}`, wide: true, body: `<div class="stack">
     <div class="small muted">From order SO-${o?.number} · requested ${U.fmtTime(r.createdAt)} · returned at ${esc(SY.loc(r.locId)?.name)}</div>
     ${r.status !== 'Requested' ? `<div class="note">This request is ${esc(r.status.toLowerCase())}.</div>` : ''}

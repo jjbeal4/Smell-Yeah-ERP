@@ -347,6 +347,12 @@ seed = {"version": 2, "today": iso(TODAY), "settings": settings, "locations": lo
         "suppliers": [{k: v for k, v in s.items() if k not in ("late", "fill")} for s in suppliers],
         "items": items, "stock": stock, "history": list(history.values()), "purchaseOrders": pos,
         "productionOrders": prods, "counts": counts, "customers": customers, "salesOrders": sos, "staff": staff}
+# Bundles / kits (added last so they don't affect history or stock generation). Sold at one price; each part leaves stock.
+add("KIT-CAMP", "Campfire Kit", "kit", "ea", 0, 32.0, 0, None, "Bundles", kit=[{"choose": "candle", "qty": 1}, {"itemId": "ACC-MATCH", "qty": 1}, {"itemId": "ACC-TRIM", "qty": 1}],
+    preview=["SY-ASH", "ACC-MATCH", "ACC-TRIM"], desc="Any candle + cabin matches + a steel wick trimmer. Everything he needs to light it up right.", tagline="Candle + matches + trimmer · save $5")
+add("KIT-3PK", "3-Candle Pack", "kit", "ea", 0, 60.0, 0, None, "Bundles", kit=[{"choose": "candle", "qty": 3}],
+    preview=["SY-PIT", "SY-ASH", "SY-LOAF"], desc="Pick any three candles and save. Garage, cabin and kitchen covered.", tagline="Any 3 candles · save $12")
+seed["items"] = items
 json.dump(seed, open("data/seed.json", "w"), separators=(",", ":"))
 tot = sum(v[1] for m in history.values() for dd in m["days"].values() for v in dd.values())
 units = sum(v[0] for m in history.values() for dd in m["days"].values() for k, v in dd.items() if k.startswith("SY"))

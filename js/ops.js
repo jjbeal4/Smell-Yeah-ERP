@@ -26,6 +26,19 @@ O.discounts = (lines, {promo = '', rewards = 0} = {}) => {
 };
 O.hashPw = async (email, pw) => { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(email).toLowerCase() + ':' + pw)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); };
 
+/* ---------- Kits / bundles ----------
+   A kit is sold at one price but is made of real items: each part leaves stock and its cost becomes COGS.
+   Kit lines carry parts: [{itemId, qty}] per ONE kit (customer picks the candles). */
+O.isKit = id => SY.item(id)?.type === 'kit';
+O.kitParts = (kitId, picks = []) => { const k = SY.item(kitId); if (!k?.kit) return [];
+  let pi = 0; const out = [];
+  k.kit.forEach(slot => { if (slot.itemId) out.push({itemId: slot.itemId, qty: slot.qty || 1}); else for (let n = 0; n < (slot.qty || 1); n++) { const id = picks[pi++]; if (id) out.push({itemId: id, qty: 1}); } });
+  const m = {}; out.forEach(p => m[p.itemId] = (m[p.itemId] || 0) + p.qty); return Object.entries(m).map(([itemId, qty]) => ({itemId, qty})); };
+O.kitName = (kitId, parts) => `${SY.item(kitId)?.name} (${(parts || []).filter(p => SY.item(p.itemId)?.type === 'finished').map(p => (p.qty > 1 ? p.qty + '× ' : '') + SY.item(p.itemId)?.name).join(', ')})`;
+O.lineName = l => SY.item(l.itemId)?.custom ? O.customName(l.blend) : O.isKit(l.itemId) ? O.kitName(l.itemId, l.parts) : SY.item(l.itemId)?.name;
+// how many of this line can be filled from stock at a location (kits = limited by their scarcest part)
+SY.lineAvail = (l, locId) => O.isKit(l.itemId) ? Math.min(...(l.parts || []).map(p => Math.floor(SY.qty(p.itemId, locId) / p.qty)), Infinity) : SY.item(l.itemId)?.custom ? Infinity : SY.qty(l.itemId, locId);
+
 O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'Card', channel = 'POS', refOrder = null, promo = '', rewards = 0, rewardOff = null, pointsRedeemed = null}) => {
   if (!lines.length) err('Cart is empty.');
   if (promo && !O.promoPct(promo)) err(`“${promo}” isn’t a valid promo code.`);
@@ -33,7 +46,9 @@ O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'C
   if (promo) orderDiscPct = O.promoPct(promo);
   { const g = U.sum(lines, l => l.qty * l.price * (1 - (l.discPct || 0) / 100) * (1 - (orderDiscPct || 0) / 100)); rewardOff = U.r2(Math.min(rewardOff ?? rewards * O.REWARD.value, g)); }
   const rewardShare = gross => { const base = U.sum(lines, l => l.qty * l.price * (1 - (l.discPct || 0) / 100) * (1 - (orderDiscPct || 0) / 100)); return base ? rewardOff * gross / base : 0; };
-  for (const l of lines) { if (SY.item(l.itemId)?.custom) continue; const have = SY.qty(l.itemId, locId); if (l.qty > have) err(`Only ${have} of ${SY.item(l.itemId).name} at ${SY.loc(locId).name}.`); }
+  for (const l of lines) { if (SY.item(l.itemId)?.custom) continue;
+    if (O.isKit(l.itemId)) { if (!(l.parts || []).length) err('Pick what goes in the kit.'); const have = SY.lineAvail(l, locId); if (l.qty > have) err(`Only enough parts for ${have} ${SY.item(l.itemId).name} at ${SY.loc(locId).name} (short: ${l.parts.filter(p => SY.qty(p.itemId, locId) < p.qty * l.qty).map(p => SY.item(p.itemId).name).join(', ')}).`); continue; }
+    const have = SY.qty(l.itemId, locId); if (l.qty > have) err(`Only ${have} of ${SY.item(l.itemId).name} at ${SY.loc(locId).name}.`); }
   // Customizable candles are poured to order at the Pour Studio: check every component (incl. the two blend oils) is there
   const need = {};
   lines.filter(l => SY.item(l.itemId)?.custom).forEach(l => { const p = O.customParts(l.itemId, l.blend, l.qty); Object.entries(p).forEach(([k, q]) => need[k] = (need[k] || 0) + q); });
@@ -47,6 +62,11 @@ O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'C
       const cost = U.sum(Object.entries(parts), ([k, q]) => q * (SY.item(k).avgCost || 0));
       const gross = l.qty * l.price, lineDisc = gross * (l.discPct || 0) / 100, after = (gross - lineDisc) * (1 - (orderDiscPct || 0) / 100), discount = U.r2(gross - after + rewardShare(after));
       return {itemId: l.itemId, name: O.customName(l.blend), blend: l.blend, qty: l.qty, price: l.price, discount, revenue: U.r2(gross - discount), unitCost: U.r4(cost), cogs: U.r2(cost * l.qty)};
+    }
+    if (it.type === 'kit') {
+      const cost = U.sum(l.parts, p => p.qty * (SY.item(p.itemId).avgCost || 0));
+      const gross = l.qty * l.price, lineDisc = gross * (l.discPct || 0) / 100, after = (gross - lineDisc) * (1 - (orderDiscPct || 0) / 100), discount = U.r2(gross - after + rewardShare(after));
+      return {itemId: l.itemId, name: O.kitName(l.itemId, l.parts), parts: l.parts.map(p => ({...p, unitCost: U.r4(SY.item(p.itemId).avgCost || 0)})), qty: l.qty, price: l.price, discount, revenue: U.r2(gross - discount), unitCost: U.r4(cost), cogs: U.r2(cost * l.qty)};
     }
     const gross = l.qty * l.price;
     const lineDisc = gross * (l.discPct || 0) / 100;
@@ -65,6 +85,7 @@ O.sale = async ({lines, locId, customerId = null, orderDiscPct = 0, payment = 'C
   await SY.set('sales', id, doc);
   for (const l of out) {
     if (SY.item(l.itemId)?.custom) { for (const [k, q] of Object.entries(O.customParts(l.itemId, l.blend, l.qty))) await SY.moveStock({itemId: k, locId: 'STU', delta: -q, type: 'issue', ref: id, note: 'Poured to order: ' + l.name}); }
+    else if (l.parts) { for (const p of l.parts) await SY.moveStock({itemId: p.itemId, locId, delta: -p.qty * l.qty, type: 'sale', ref: id, unitCost: p.unitCost, note: 'In ' + l.name}); }
     else await SY.moveStock({itemId: l.itemId, locId, delta: -l.qty, type: 'sale', ref: id, unitCost: l.unitCost});
   }
   return {id, ...doc};
@@ -106,7 +127,7 @@ O.returnOrExchange = async ({origId = null, locId, returns, exchange = [], custo
     const unitRev = ol ? ol.revenue / ol.qty : (r.price ?? it.price);
     const unitCost = ol ? ol.unitCost : (r.unitCost ?? it.avgCost);
     const scrap = r.disposition === 'scrap';
-    return {itemId: r.itemId, name: it.name, qty: -r.qty, price: U.r2(unitRev), discount: 0, revenue: U.r2(-unitRev * r.qty), unitCost: U.r4(unitCost),
+    return {itemId: r.itemId, name: ol?.name || it.name, ...(ol?.parts ? {parts: ol.parts} : {}), qty: -r.qty, price: U.r2(unitRev), discount: 0, revenue: U.r2(-unitRev * r.qty), unitCost: U.r4(unitCost),
       cogs: U.r2(-unitCost * r.qty), reason: r.reason, quality: !!r.quality, disposition: r.disposition, restockLoc: scrap ? null : (r.restockLoc || locId), writeoff: scrap ? U.r2(unitCost * r.qty) : 0};
   });
   const exLines = exchange.map(l => { const it = SY.item(l.itemId); return {itemId: l.itemId, name: it.name, qty: l.qty, price: l.price, discount: 0, revenue: U.r2(l.qty * l.price), unitCost: U.r4(it.avgCost), cogs: U.r2(it.avgCost * l.qty)}; });
@@ -120,6 +141,7 @@ O.returnOrExchange = async ({origId = null, locId, returns, exchange = [], custo
   await SY.set('sales', id, doc);
   for (const l of retLines) {
     if (l.disposition === 'scrap') await SY.set('moves', U.uid('M'), {at: U.now(), itemId: l.itemId, locId, delta: 0, type: 'return-scrap', ref: id, reason: l.reason, unitCost: l.unitCost, by: SY.who(), note: `${-l.qty} returned & scrapped`, after: SY.qty(l.itemId, locId)});
+    else if (l.parts) { for (const pt of l.parts) { const q = pt.qty * -l.qty, c = pt.unitCost ?? SY.item(pt.itemId).avgCost; await SY.receiveCost(pt.itemId, q, c); await SY.moveStock({itemId: pt.itemId, locId: l.restockLoc || locId, delta: q, type: 'return', ref: id, reason: l.reason, unitCost: c, note: 'From returned ' + l.name}); } }
     else { await SY.receiveCost(l.itemId, -l.qty, l.unitCost); await SY.moveStock({itemId: l.itemId, locId: l.restockLoc || locId, delta: -l.qty, type: 'return', ref: id, reason: l.reason, unitCost: l.unitCost, note: l.restockLoc && l.restockLoc !== locId ? 'Quality inspection / rework' : ''}); }
   }
   for (const l of exLines) await SY.moveStock({itemId: l.itemId, locId, delta: -l.qty, type: 'exchange', ref: id, unitCost: l.unitCost});
@@ -270,7 +292,7 @@ O.createSO = async ({customerId, locId, dueDate, lines, channel = 'Sales order',
   const number = SY.nextNumber('salesOrders', 7000);
   const id = 'SO-' + number;
   const doc = {number, customerId, locId, dueDate, channel, notes, status: 'Order Placed', createdAt: U.now(), createdBy: SY.who(),
-    lines: lines.map(l => ({itemId: l.itemId, qty: +l.qty, price: +l.price || SY.item(l.itemId).price, fulfilled: 0, ...(l.blend ? {blend: l.blend} : {})})),
+    lines: lines.map(l => ({itemId: l.itemId, qty: +l.qty, price: +l.price || SY.item(l.itemId).price, fulfilled: 0, ...(l.blend ? {blend: l.blend} : {}), ...(l.parts ? {parts: l.parts} : {})})),
     history: [{status: 'Order Placed', at: U.now(), by: SY.who()}],
     promo: promo ? String(promo).trim().toUpperCase() : null, promoPct: dsc.pct, rewardOff: dsc.rewardOff, pointsRedeemed: rewards ? rewards * O.REWARD.per : 0};
   await SY.set('salesOrders', id, doc);
@@ -278,16 +300,16 @@ O.createSO = async ({customerId, locId, dueDate, lines, channel = 'Sales order',
 };
 O.fulfillSO = async (id, {partial = false} = {}) => {
   const o = S.salesOrders[id];
-  let lines = o.lines.map((l, idx) => ({idx, itemId: l.itemId, qty: l.qty - (l.fulfilled || 0), price: l.price, blend: l.blend})).filter(l => l.qty > 0);
-  const short = lines.filter(l => !SY.item(l.itemId)?.custom && SY.qty(l.itemId, o.locId) < l.qty);
-  if (partial) { lines = lines.map(l => SY.item(l.itemId)?.custom ? l : {...l, qty: Math.min(l.qty, Math.max(0, SY.qty(l.itemId, o.locId)))}).filter(l => l.qty > 0); if (!lines.length) err('Nothing on this order is in stock at ' + SY.loc(o.locId).name + ' yet.'); }
-  else if (short.length) err('Not enough stock at ' + SY.loc(o.locId).name + ' for: ' + short.map(l => `${SY.item(l.itemId).name} (have ${SY.qty(l.itemId, o.locId)}, need ${l.qty})`).join('; ') + '. Transfer, produce, or ship what’s available.');
+  let lines = o.lines.map((l, idx) => ({idx, itemId: l.itemId, qty: l.qty - (l.fulfilled || 0), price: l.price, blend: l.blend, ...(l.parts ? {parts: l.parts} : {})})).filter(l => l.qty > 0);
+  const short = lines.filter(l => !SY.item(l.itemId)?.custom && SY.lineAvail(l, o.locId) < l.qty);
+  if (partial) { lines = lines.map(l => SY.item(l.itemId)?.custom ? l : {...l, qty: Math.min(l.qty, Math.max(0, SY.lineAvail(l, o.locId)))}).filter(l => l.qty > 0); if (!lines.length) err('Nothing on this order is in stock at ' + SY.loc(o.locId).name + ' yet.'); }
+  else if (short.length) err('Not enough stock at ' + SY.loc(o.locId).name + ' for: ' + short.map(l => `${O.lineName(l)} (have ${SY.lineAvail(l, o.locId)}, need ${l.qty})`).join('; ') + '. Transfer, produce, or ship what’s available.');
   const firstSale = !(o.saleIds || []).length;
   const r = await O.sale({lines, locId: o.locId, customerId: o.customerId, channel: o.channel || 'Sales order', refOrder: id, payment: 'On account', orderDiscPct: o.promoPct || 0, promo: o.promo || '', rewardOff: firstSale ? (o.rewardOff || 0) : 0, pointsRedeemed: 0});
   const newLines = o.lines.map((l, i) => ({...l, fulfilled: (l.fulfilled || 0) + U.sum(lines.filter(x => x.idx === i), x => x.qty)}));
   const done = newLines.every(l => l.fulfilled >= l.qty);
   await SY.update('salesOrders', id, {status: done ? 'Fulfilled' : 'Order Placed', partial: !done, lines: newLines, saleId: r.id, saleIds: [...(o.saleIds || []), r.id], fulfilledAt: done ? U.now() : null,
-    history: [...(o.history || []), {status: done ? 'Fulfilled' : 'Partially fulfilled', at: U.now(), by: SY.who(), note: lines.map(l => `${l.qty}× ${SY.item(l.itemId).name}`).join(', ')}]});
+    history: [...(o.history || []), {status: done ? 'Fulfilled' : 'Partially fulfilled', at: U.now(), by: SY.who(), note: lines.map(l => `${l.qty}× ${O.lineName(l)}`).join(', ')}]});
   return r;
 };
 O.setSOStatus = async (id, status) => { const o = S.salesOrders[id]; await SY.update('salesOrders', id, {status, history: [...(o.history || []), {status, at: U.now(), by: SY.who()}]}); };

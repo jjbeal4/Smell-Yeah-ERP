@@ -59,7 +59,7 @@ UI.openDoc = code => {
 UI.qr = (text, size = 4) => { try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({cellSize: size, margin: 2}); } catch { return ''; } };
 UI.qtyFmt = (q, it) => U.num(q, it && it.uom !== 'ea' ? 1 : 0) + (it && it.uom !== 'ea' ? ' ' + it.uom : '');
 UI.scentColor = it => ({C1: '#8a5a2b', P2: '#3f6b4a', L3: '#5b3a29', S4: '#8c9a6a', A5: '#c4621d'}[(it?.id || '').split('-')[1]] || '#a08a74');
-UI.thumb = (it, cls = 'thumb') => it?.image ? `<img class="${cls}${it.type === 'resale' ? ' wide' : ''}" src="${it.image}" alt="${esc(it.name)}${it.type === 'finished' ? ' candle' : ''}" loading="lazy">` : `<span class="swatch" style="background:${UI.scentColor(it)}"></span>`;
+UI.thumb = (it, cls = 'thumb') => it?.type === 'kit' ? `<span class="${cls} kitthumb" aria-label="${esc(it.name)}">${(it.preview || []).slice(0, 3).map(id => SY.item(id)?.image ? `<img src="${SY.item(id).image}" alt="" loading="lazy">` : '').join('')}<i>BUNDLE</i></span>` : it?.image ? `<img class="${cls}${it.type === 'resale' ? ' wide' : ''}" src="${it.image}" alt="${esc(it.name)}${it.type === 'finished' ? ' candle' : ''}" loading="lazy">` : `<span class="swatch" style="background:${UI.scentColor(it)}"></span>`;
 UI.vs = (k, def) => (UI.viewState[k] ??= (typeof def === 'function' ? def() : def));
 
 /* ---------- toast / modal / confirm ---------- */

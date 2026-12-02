@@ -10,9 +10,9 @@ const cached = (key, f) => { const k = ver + '|' + key; if (memo.has(k)) return 
 // returns { 'YYYY-MM-DD': { itemId: {q, rev, cogs, gross, disc, ret, wo} } }
 C.salesByDay = (from, to) => cached('sbd' + from + to, () => {
   const out = {};
-  const add = (d, id, q, rev, cogs, gross, disc, ret, wo) => {
-    const o = ((out[d] ||= {})[id] ||= {q: 0, rev: 0, cogs: 0, gross: 0, disc: 0, ret: 0, wo: 0});
-    o.q += q; o.rev += rev; o.cogs += cogs; o.gross += gross; o.disc += disc; o.ret += ret; o.wo += wo;
+  const add = (d, id, q, rev, cogs, gross, disc, ret, wo, kq = 0) => {
+    const o = ((out[d] ||= {})[id] ||= {q: 0, rev: 0, cogs: 0, gross: 0, disc: 0, ret: 0, wo: 0, kq: 0});
+    o.q += q; o.rev += rev; o.cogs += cogs; o.gross += gross; o.disc += disc; o.ret += ret; o.wo += wo; o.kq += kq;
   };
   Object.values(S.history).forEach(m => Object.entries(m.days || {}).forEach(([d, items]) => {
     if (d < from || d > to) return;
@@ -23,6 +23,7 @@ C.salesByDay = (from, to) => cached('sbd' + from + to, () => {
     (s.lines || []).forEach(l => {
       const rev = +l.revenue || 0, q = +l.qty || 0;
       add(d, l.itemId, q, rev, +l.cogs || 0, q > 0 ? q * l.price : 0, q > 0 ? (+l.discount || 0) : 0, q < 0 ? -rev : 0, +l.writeoff || 0);
+      (l.parts || []).forEach(p => add(d, p.itemId, 0, 0, 0, 0, 0, 0, 0, q * p.qty));   // units used inside kits (for demand, not revenue)
     });
   });
   return out;
@@ -37,10 +38,11 @@ C.demandAll = (lookback) => cached('dem' + lookback, () => {
   const sbd = C.salesByDay(from, to), days = C.dateList(from, to);
   const series = {}; Object.keys(S.items).forEach(id => series[id] = days.map(() => 0));
   days.forEach((d, i) => Object.entries(sbd[d] || {}).forEach(([id, v]) => {
-    if (series[id]) series[id][i] += v.q;
+    const u = v.q + (v.kq || 0);   // sold on its own + inside kits
+    if (series[id]) series[id][i] += u;
     const it = S.items[id];
-    if (it?.custom) Object.entries(SY.O.customParts(id, null, 1)).forEach(([k, q]) => { if (series[k]) series[k][i] += v.q * q; });
-    else (it?.bom || []).forEach(b => { if (series[b.itemId]) series[b.itemId][i] += v.q * b.qty; });  // component usage via BOM
+    if (it?.custom) Object.entries(SY.O.customParts(id, null, 1)).forEach(([k, q]) => { if (series[k]) series[k][i] += u * q; });
+    else (it?.bom || []).forEach(b => { if (series[b.itemId]) series[b.itemId][i] += u * b.qty; });  // component usage via BOM
   }));
   const res = {};
   Object.entries(series).forEach(([id, arr]) => { const pos = arr.map(x => Math.max(0, x)); res[id] = {avg: U.mean(pos), sd: U.std(pos), total: U.sum(pos), days: arr.length, series: pos}; });
@@ -253,6 +255,7 @@ C.openOrders = () => cached('open', () => {
     o.lines.forEach(l => { const q = Math.max(0, (+l.qty || 0) - (+l.fulfilled || 0)); if (!q) return; const it = SY.item(l.itemId); units += q; gross += q * (+l.price || it?.price || 0);
       let unit = +it?.avgCost || 0;
       if (it?.custom && SY.O.customParts) unit = U.sum(Object.entries(SY.O.customParts(l.itemId, l.blend, 1)), ([pid, pq]) => pq * (+SY.item(pid)?.avgCost || 0));
+      if (l.parts) unit = U.sum(l.parts, p => p.qty * (+SY.item(p.itemId)?.avgCost || 0));
       cogs += q * unit; });
     const disc = gross * (+o.promoPct || 0) / 100 + ((o.saleIds || []).length ? 0 : Math.min(+o.rewardOff || 0, gross * (1 - (+o.promoPct || 0) / 100)));
     const net = gross - disc;
@@ -362,15 +365,16 @@ C.turnover = (days = 90) => cached('turn' + days, () => {
   // units used in the window: products = units sold (net of returns); materials = what those candles consumed (BOM explosion, custom blends split by oil)
   const used = {}, add = (id, q) => used[id] = (used[id] || 0) + q;
   Object.values(sbd).forEach(d => Object.entries(d).forEach(([id, v]) => {
-    add(id, v.q); const it = S.items[id];
-    if (it?.custom) Object.entries(SY.O.customParts(id, null, 1)).forEach(([k, q]) => add(k, v.q * q));
-    else (it?.bom || []).forEach(b => add(b.itemId, v.q * b.qty));
+    const u = v.q + (v.kq || 0); add(id, u); const it = S.items[id];
+    if (it?.custom) Object.entries(SY.O.customParts(id, null, 1)).forEach(([k, q]) => add(k, u * q));
+    else (it?.bom || []).forEach(b => add(b.itemId, u * b.qty));
   }));
   // committed by open orders (placed, not yet picked up) — products directly, materials via BOM
   const committed = {};
   Object.values(S.salesOrders).filter(o => o.status === 'Order Placed').forEach(o => (o.lines || []).forEach(l => {
     const q = Math.max(0, (+l.qty || 0) - (+l.fulfilled || 0)); if (!q) return; const it = S.items[l.itemId];
     if (it?.custom) Object.entries(SY.O.customParts(l.itemId, l.blend, q)).forEach(([k, x]) => committed[k] = (committed[k] || 0) + x);
+    else if (l.parts) l.parts.forEach(p => committed[p.itemId] = (committed[p.itemId] || 0) + q * p.qty);
     else { committed[l.itemId] = (committed[l.itemId] || 0) + q; }
   }));
   // per-item ledger rollback for the beginning quantity
@@ -383,7 +387,7 @@ C.turnover = (days = 90) => cached('turn' + days, () => {
     return {...r, used: u, daily, beginQty, avgQty, avgVal, annualCogs: use, committed: com, free,
       turns: avgVal > 0 ? use / avgVal : 0, dos: daily > 0 ? r.qty / daily : Infinity, dosAfter: daily > 0 ? Math.max(0, free) / daily : Infinity};
   });
-  const sec = type => { const rs = byItem.filter(r => type === 'other' ? !['component', 'finished'].includes(r.it.type) : r.it.type === type), st = rs.filter(r => !r.it.custom);  // poured-to-order items hold no stock
+  const sec = type => { const rs = byItem.filter(r => r.it.type !== 'kit' && (type === 'other' ? !['component', 'finished'].includes(r.it.type) : r.it.type === type)), st = rs.filter(r => !r.it.custom);  // poured-to-order items hold no stock
     const use = U.sum(st, r => r.annualCogs), avg = U.sum(st, r => r.avgVal), now = U.sum(st, r => r.value);
     return {rows: rs, use, avg, value: now, turns: avg > 0 ? use / avg : 0, dio: use > 0 ? now / (use / 365) : Infinity, committedVal: U.sum(rs, r => r.committed * r.cost)}; };
   const sections = {component: sec('component'), finished: sec('finished'), other: sec('other')};
