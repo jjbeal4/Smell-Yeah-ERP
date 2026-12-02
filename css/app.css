@@ -228,3 +228,5 @@ tr.tot td{font-weight:700;background:var(--card2)}
 .kitthumb img{width:42%;height:auto;max-height:90%;object-fit:contain;margin:0 -6%;filter:drop-shadow(0 2px 3px rgba(0,0,0,.4));border-radius:6px}
 .kitthumb img:nth-child(2){transform:translateY(-6%) scale(1.08);z-index:1}
 .kitthumb i{position:absolute;top:4px;left:4px;font:700 9px/1 sans-serif;letter-spacing:.08em;background:var(--accent,#c4621d);color:#fff;padding:3px 5px;border-radius:4px;font-style:normal}
+
+.sendrc{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:12px}
