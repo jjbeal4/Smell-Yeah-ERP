@@ -72,14 +72,15 @@ UI.register('finance', {title: 'Financials', sub: 'Profit & loss, inventory valu
             <td class="n">${r.committed ? qf(r.committed, r.it) : '<span class="muted">—</span>'}</td><td class="n">${r.it.custom ? '—' : isFinite(r.dosAfter) ? `<b>${Math.round(r.dosAfter)}</b>` : '∞'}</td><td>${badgeT(r)}</td></tr>`).join('')}
           </tbody><tfoot><tr><td colspan="3">Section total</td><td class="n">${U.money(x.avg)}</td><td class="n">${U.money(x.use, 0)}</td><td class="n">${x.turns.toFixed(1)}×</td><td class="n">${isFinite(x.dio) ? Math.round(x.dio) : '∞'}</td><td class="n">${x.committedVal ? U.money(x.committedVal, 0) : '—'}</td><td colspan="2"></td></tr></tfoot></table></div></div>`; }).join('')}`;
     return `<div class="grid g4" style="margin-bottom:14px">${UI.kpi('Net sales', U.money(p.netSales, 0), `${U.num(p.units)} units${oo.count ? ` · +${U.money(oo.net, 0)} in ${oo.count} open orders` : ''}`, 'accent')}${UI.kpi('Gross margin', U.pct(p.gm), `Gross profit ${U.money(p.gp, 0)}`)}${UI.kpi('Net operating income', U.money(p.noi, 0), `${U.pct(p.noi / p.netSales)} of sales · projected ${U.money(projNoi, 0)}`)}${UI.kpi('Inventory turnover', tv.turns.toFixed(1) + '×', `${Math.round(tv.dio)} days on hand · value ${U.money(val.total, 0)}`)}</div>
-      <div class="tabs">${[['pnl', 'Profit & loss'], ['margin', 'Margin by product'], ['val', 'Inventory valuation'], ['turn', 'Inventory turnover'], ['ap', 'Accounts payable']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="tabs">${[['pnl', 'Profit & loss'], ['margin', 'Margin by product'], ['val', 'Inventory valuation'], ['turn', 'Inventory turnover'], ['ap', 'Accounts payable'], ['trail', 'Transactions (paper trail)']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       ${st.tab === 'pnl' ? `<div class="toolbar">${rangeBar(st, 'fn')}<span style="flex:1"></span>${UI.csvBtn('pnl')}</div>${pnl}${ooT}<div class="card" style="margin-top:14px"><h3>Monthly results</h3><div class="fig lg"><canvas id="ch-pl"></canvas></div></div>`
-        : st.tab === 'margin' ? marginT(st) : st.tab === 'ap' ? apT() : `<div class="row end" style="margin-bottom:10px">${UI.csvBtn(st.tab)}</div>` + (st.tab === 'val' ? valT : turnT)}`;
+        : st.tab === 'margin' ? marginT(st) : st.tab === 'ap' ? apT() : st.tab === 'trail' ? trailT(st) : `<div class="row end" style="margin-bottom:10px">${UI.csvBtn(st.tab)}</div>` + (st.tab === 'val' ? valT : turnT)}`;
   },
   after(el) {
     const st = fs();
     el.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { st.tab = b.dataset.tab; UI.render(true); });
     if (st.tab === 'margin') bindRange(el, st, 'mg');
+    if (st.tab === 'trail') return bindTrail(el, st);
     if (st.tab !== 'pnl') return;
     bindRange(el, st, 'fn');
     el.querySelectorAll('[data-so]').forEach(a => a.onclick = e => { e.preventDefault(); UI.soDetail?.(a.dataset.so); });
@@ -91,6 +92,74 @@ UI.register('finance', {title: 'Financials', sub: 'Profit & loss, inventory valu
       {type: 'line', label: 'Net operating income', data: ps.map(p => U.r2(p.noi)), borderColor: UI.col.espresso, backgroundColor: UI.col.espresso, tension: .3}]},
       options: {scales: {y: {ticks: {callback: v => '$' + (Math.abs(v) >= 1000 ? v / 1000 + 'k' : v)}}}}});
   }});
+
+/* ---------- Transactions (paper trail) ---------- */
+const TGROUPS = [['all', 'Everything'], ['sales', 'Sales & returns'], ['orders', 'Orders placed'], ['purchasing', 'Purchasing'], ['production', 'Production'], ['inventory', 'Transfers & adjustments']];
+const ICON = {sale: '🛒', pickup: '📦', daysum: '🧾', return: '↩️', exchange: '🔁', order: '📝', cancel: '✖️', receive: '🚚', pay: '💵', issue: '🕯️', produce: '✅', transfer: '↔️', adjust: '⚖️', count: '🔢'};
+const sm = (v, zero = '') => Math.abs(v) < 0.005 ? `<span class="muted">${zero || '—'}</span>` : `<span style="color:${v < 0 ? 'var(--bad)' : 'inherit'}">${v < 0 ? '−' : '+'}${U.money(Math.abs(v))}</span>`;
+const periodKey = (at, by) => { const d = at.slice(0, 10); if (by === 'month') return d.slice(0, 7); if (by === 'week') { const x = U.parse(d), dow = (x.getDay() + 6) % 7; return U.addDays(d, -dow); } return d; };
+const periodLabel = (k, by) => by === 'month' ? U.parse(k + '-01').toLocaleDateString('en-US', {month: 'long', year: 'numeric'}) : by === 'week' ? 'Week of ' + U.fmtDate(k) : U.parse(k).toLocaleDateString('en-US', {weekday: 'long', month: 'short', day: 'numeric'});
+const stockLine = x => `${x.scrap ? `returned & scrapped ${x.scrap}` : x.reserve ? `reserve ${x.reserve}` : (x.qty > 0 ? '+' : '−') + U.num(Math.abs(x.qty), Math.abs(x.qty) % 1 ? 1 : 0)} ${esc(SY.item(x.itemId)?.name || x.itemId)}${x.locId ? ` <span class="muted">@ ${esc(SY.loc(x.locId)?.short || '')}</span>` : ''}`;
+const trailT = st => {
+  st.tby ||= 'day'; st.tf ||= 'all';
+  const all = C.ledger(st.from, st.to), evs = all.filter(e => st.tf === 'all' || e.group === st.tf);
+  const T = k => U.sum(evs, e => e[k] || 0), p = C.pnl(st.from, st.to);
+  const opex = p.opex ?? U.sum(p.opexLines || [], x => x[1]);
+  const sumBox = `<div class="grid g3" style="margin-bottom:14px">
+    <div class="card"><h3 style="margin-top:0">💰 Profit trail</h3><table class="mini" style="width:100%"><tbody>
+      <tr><td>Net sales</td><td class="n">${U.money(T('rev'))}</td></tr><tr><td>− Cost of goods sold</td><td class="n">${U.money(T('cogs'))}</td></tr>
+      <tr class="tot"><td><b>= Gross profit</b></td><td class="n"><b>${U.money(T('gp'))}</b></td></tr><tr><td>− Inventory write-offs</td><td class="n">${U.money(T('wo'))}</td></tr>
+      ${st.tf === 'all' ? `<tr><td>− Operating expenses <span class="small muted">(rent, wages… spread over ${p.days} days)</span></td><td class="n">${U.money(opex)}</td></tr><tr class="tot"><td><b>= Net operating income</b></td><td class="n"><b>${U.money(T('gp') - T('wo') - opex)}</b></td></tr>` : ''}
+    </tbody></table>${st.tf === 'all' ? `<div class="small muted" style="margin-top:6px">${Math.abs(T('rev') - p.netSales) < 1 ? '✓ Ties out to the Profit & loss tab.' : ''}</div>` : ''}</div>
+    <div class="card"><h3 style="margin-top:0">💵 Cash trail</h3><table class="mini" style="width:100%"><tbody>
+      <tr><td>Collected from customers <span class="small muted">(incl. sales tax)</span></td><td class="n">${U.money(U.sum(evs.filter(e => e.group === 'sales' && e.cash > 0), e => e.cash))}</td></tr>
+      <tr><td>Refunded to customers</td><td class="n">${sm(U.sum(evs.filter(e => e.group === 'sales' && e.cash < 0), e => e.cash))}</td></tr>
+      <tr><td>Paid to suppliers</td><td class="n">${sm(U.sum(evs.filter(e => e.kind === 'pay'), e => e.cash))}</td></tr>
+      <tr class="tot"><td><b>Net cash from these transactions</b></td><td class="n"><b>${sm(T('cash'))}</b></td></tr>
+      <tr><td class="small muted">Sales tax inside that (owed to Utah)</td><td class="n small muted">${U.money(T('tax'))}</td></tr></tbody></table></div>
+    <div class="card"><h3 style="margin-top:0">📦 Stuff trail</h3><table class="mini" style="width:100%"><tbody>
+      <tr><td>Inventory value change</td><td class="n">${sm(T('inv'))}</td></tr>
+      <tr><td>Owed to suppliers change</td><td class="n">${sm(T('ap'))}</td></tr>
+      <tr><td>Orders booked <span class="small muted">(not revenue yet)</span></td><td class="n">${sm(T('booked'))}</td></tr>
+      <tr><td>Units sold / returned</td><td class="n">${U.num(U.sum(evs.filter(e => e.group === 'sales'), e => -U.sum(e.stock.filter(x => !SY.item(x.itemId) || SY.item(x.itemId).type !== 'component'), x => x.qty)))}</td></tr>
+      <tr><td>Candles poured</td><td class="n">${U.num(U.sum(evs.filter(e => e.kind === 'produce'), e => e.stock[0]?.qty || 0))}</td></tr></tbody></table></div></div>`;
+  const groups = {}; evs.forEach(e => (groups[periodKey(e.at, st.tby)] ||= []).push(e));
+  const keys = Object.keys(groups).sort().reverse();
+  const cols = 9;
+  const rowsHtml = keys.map(k => { const g = groups[k], t = f => U.sum(g, e => e[f] || 0);
+    return `<tr class="tot"><td colspan="3"><b>${periodLabel(k, st.tby)}</b> <span class="muted small">· ${g.length} transaction${g.length > 1 ? 's' : ''}</span></td><td class="n">${sm(t('rev'))}</td><td class="n">${sm(t('cogs'))}</td><td class="n">${sm(t('gp'))}</td><td class="n">${sm(t('inv'))}</td><td class="n">${sm(t('cash'))}</td><td class="n">${sm(t('ap'))}</td></tr>` +
+      g.map(e => `<tr data-ev="${esc(e.id)}" style="cursor:pointer"><td class="nowrap small">${st.tby === 'day' ? U.fmtTime(e.at).replace(/^.*?,\s*/, '') : U.fmtShort(e.at.slice(0, 10))}</td>
+        <td><b>${ICON[e.kind] || ''} ${esc(e.label)}</b>${e.party ? ` <span class="muted small">· ${esc(e.party)}</span>` : ''}
+          ${e.stock.length ? `<div class="small muted">${e.stock.slice(0, 4).map(stockLine).join(' · ')}${e.stock.length > 4 ? ` · +${e.stock.length - 4} more` : ''}</div>` : ''}${e.booked ? `<div class="small" style="color:var(--muted)">${e.booked > 0 ? 'Booked' : 'Un-booked'} ${U.money(Math.abs(e.booked))} — not revenue yet</div>` : ''}${e.wo ? `<div class="small" style="color:var(--bad)">Write-off ${U.money(e.wo)}</div>` : ''}</td>
+        <td class="small">${esc(e.who || '')}</td><td class="n">${sm(e.rev)}</td><td class="n">${sm(e.cogs)}</td><td class="n">${sm(e.gp)}</td><td class="n">${sm(e.inv)}</td><td class="n">${sm(e.cash)}</td><td class="n">${sm(e.ap)}</td></tr>`).join(''); }).join('');
+  return `<div class="toolbar">${rangeBar(st, 'tr')}<div class="seg">${[['day', 'Daily'], ['week', 'Weekly'], ['month', 'Monthly']].map(([k, l]) => `<button data-tby="${k}" class="${st.tby === k ? 'on' : ''}">${l}</button>`).join('')}</div><span style="flex:1"></span>${UI.csvBtn('transactions')}</div>
+    <div class="seg" style="margin:0 0 12px;flex-wrap:wrap">${TGROUPS.map(([k, l]) => `<button data-tf="${k}" class="${st.tf === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <p class="small muted" style="margin:0 0 10px">Every sale, pickup, return, order, purchase, payment and pour — and exactly which numbers it moved. Click any row for the full trail. <b>+</b> = goes up, <b style="color:var(--bad)">−</b> = goes down.</p>
+    ${sumBox}
+    <div class="tw"><table style="font-size:13px"><thead><tr><th>When</th><th>Transaction · what moved</th><th>By</th><th class="n">Net sales</th><th class="n">COGS</th><th class="n">Gross profit</th><th class="n">Inventory $</th><th class="n">Cash</th><th class="n">Owed to suppliers</th></tr></thead>
+    <tbody>${rowsHtml || `<tr><td colspan="${cols}" class="empty">No transactions in this range.</td></tr>`}</tbody>
+    <tfoot><tr><td colspan="3">Total · ${evs.length} transactions</td><td class="n">${sm(T('rev'))}</td><td class="n">${sm(T('cogs'))}</td><td class="n">${sm(T('gp'))}</td><td class="n">${sm(T('inv'))}</td><td class="n">${sm(T('cash'))}</td><td class="n">${sm(T('ap'))}</td></tr></tfoot></table></div>`;
+};
+UI.trailDetail = (id, from = U.addDays(U.today(), -3650), to = U.today()) => {
+  const all = C.ledger(from, to), e = all.find(x => x.id === id); if (!e) return;
+  const arrow = (label, v, good = true) => Math.abs(v) < 0.005 ? '' : `<tr><td>${label}</td><td class="n"><b style="color:${(v > 0) === good ? 'var(--ok)' : 'var(--bad)'}">${v > 0 ? '▲ +' : '▼ −'}${U.money(Math.abs(v))}</b></td></tr>`;
+  const related = all.filter(x => x.id !== e.id && (x.ref === e.ref && e.ref !== 'Daily summary' || e.related.includes(x.ref) || x.related.includes(e.ref))).sort((a, b) => (a.at > b.at ? 1 : -1));
+  const m = UI.modal({title: `${ICON[e.kind] || ''} ${esc(e.label)}`, wide: true, body: `<div class="stack">
+    <div class="small muted">${U.fmtTime(e.at)}${e.who ? ' · by ' + esc(e.who) : ''}${e.party ? ' · ' + esc(e.party) : ''}${e.ref ? ' · ref ' + esc(e.ref) : ''}</div>
+    ${e.note ? `<div class="note">${esc(e.note)}</div>` : ''}
+    <div class="grid g2"><div><h3>What it did to the numbers</h3><table class="mini" style="width:100%"><tbody>
+      ${arrow('Net sales (revenue)', e.rev)}${arrow('Cost of goods sold', e.cogs, false)}${arrow('Gross profit', e.gp)}${arrow('Inventory write-offs', e.wo, false)}${arrow('Inventory value', e.inv)}${e.wip ? arrow('Work in process', e.wip) : ''}${arrow('Cash', e.cash)}${arrow('Owed to suppliers', e.ap, false)}${arrow('Sales tax owed to Utah', e.tax, false)}${arrow('Orders booked (not revenue yet)', e.booked)}
+      ${[e.rev, e.cogs, e.wo, e.inv, e.cash, e.ap, e.booked, e.wip].every(v => Math.abs(v || 0) < 0.005) ? '<tr><td class="muted">No money changes — only stock moved.</td><td></td></tr>' : ''}</tbody></table></div>
+    <div><h3>What physically moved</h3>${e.stock.length ? UI.table([{h: 'Item', f: x => esc(SY.item(x.itemId)?.name || x.itemId)}, {h: 'Where', f: x => esc(SY.loc(x.locId)?.name || '')}, {h: 'Qty', n: 1, f: x => x.scrap ? `${x.scrap} scrapped` : x.reserve ? `reserved ${x.reserve}` : `${x.qty > 0 ? '+' : '−'}${U.num(Math.abs(x.qty), Math.abs(x.qty) % 1 ? 2 : 0)} ${SY.item(x.itemId)?.uom === 'ea' ? '' : SY.item(x.itemId)?.uom || ''}`}, {h: 'At cost', n: 1, f: x => x.cost == null ? '' : sm(x.cost)}], e.stock) : '<div class="muted small">Nothing moved on the shelf.</div>'}</div></div>
+    ${related.length ? `<div><h3>The rest of the trail</h3>${related.map(r => `<div class="row between small" style="padding:6px 0;border-bottom:1px dashed var(--line);cursor:pointer" data-rel="${esc(r.id)}"><span>${U.fmtTime(r.at)} · ${ICON[r.kind] || ''} <b>${esc(r.label)}</b></span><span>${r.rev ? 'Sales ' + sm(r.rev) + ' · ' : ''}${r.cash ? 'Cash ' + sm(r.cash) : ''}${r.booked ? 'Booked ' + sm(r.booked) : ''}</span></div>`).join('')}</div>` : ''}</div>`});
+  m.$$('[data-rel]').forEach(x => x.onclick = () => { m.close(); UI.trailDetail(x.dataset.rel, from, to); });
+};
+const bindTrail = (el, st) => {
+  bindRange(el, st, 'tr');
+  el.querySelectorAll('[data-tby]').forEach(b => b.onclick = () => { st.tby = b.dataset.tby; UI.render(true); });
+  el.querySelectorAll('[data-tf]').forEach(b => b.onclick = () => { st.tf = b.dataset.tf; UI.render(true); });
+  el.querySelectorAll('[data-ev]').forEach(r => r.onclick = () => UI.trailDetail(r.dataset.ev));
+};
 
 const marginT = st => {
   const r = C.salesReport(st.from, st.to), rows = r.top;
