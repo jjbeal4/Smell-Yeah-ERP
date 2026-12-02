@@ -55,7 +55,7 @@ C.leadTime = it => it.type === 'finished' ? (+SY.settings().productionLeadDays |
 C.openPOQty = itemId => U.sum(Object.values(S.purchaseOrders).filter(p => ['Order Sent', 'Received'].includes(p.status)),
   p => U.sum((p.lines || []).filter(l => l.itemId === itemId), l => Math.max(0, l.qty - (l.received || 0))));
 C.openWOQty = itemId => U.sum(Object.values(S.productionOrders).filter(w => w.itemId === itemId && ['Planned', 'In Progress'].includes(w.status)), w => w.status === 'Planned' ? w.qtyPlanned : w.qtyStarted);
-C.allocated = itemId => U.sum(Object.values(S.salesOrders).filter(o => o.status === 'Order Placed'), o => U.sum((o.lines || []).filter(l => l.itemId === itemId), l => Math.max(0, l.qty - (l.fulfilled || 0))));
+C.allocated = itemId => U.sum(Object.values(S.salesOrders).filter(o => o.status === 'Order Placed'), o => U.sum(o.lines || [], l => { const rem = Math.max(0, l.qty - (l.fulfilled || 0)); return l.itemId === itemId ? rem : U.sum((l.parts || []).filter(p => p.itemId === itemId), p => p.qty * rem); }));
 C.sellableOnHand = itemId => U.sum(Object.values(S.locations).filter(l => l.sellable), l => SY.qty(itemId, l.id));
 
 /* inventory policy: reorder point (lead-time demand + safety stock), EOQ, periodic review */
@@ -132,9 +132,11 @@ C.mrp = (opts = {}) => cached('mrp' + JSON.stringify(opts), () => {
     const fd = (firstDue[itemId] ||= [null, null, null, null]); if (!fd[w] || reqDate < fd[w]) fd[w] = reqDate;
     (peg[itemId] ||= []).push({so: label.so, parent: label.parent, qty, due: reqDate});
   };
+  // bundles: a kit is not made or bought itself — plan for the candles/accessories inside it
+  const expand = l => l.parts ? l.parts.map(p => ({itemId: p.itemId, qty: p.qty * Math.max(0, l.qty - (l.fulfilled || 0)), fulfilled: 0})) : [l];
   orders.forEach(o => {
     const w = wk(o.dueDate); if (w < 0) return;
-    (o.lines || []).forEach(l => {
+    (o.lines || []).flatMap(expand).forEach(l => {
       const it = S.items[l.itemId]; if (!it) return;
       let rem = Math.max(0, l.qty - (l.fulfilled || 0)); if (!rem) return;
       if (opts.levels === 2 && it.bom?.length && !it.custom) {
