@@ -22,14 +22,14 @@ SY.Login = {render(root) {
           <p class="small muted" style="margin:0">Demo PINs: each staff member’s PIN is set in Settings (e.g. 1111 for the manager).</p></form>`}
       ${!SY.status.canWrite ? '<p class="note small" style="margin-top:12px">You can view this system, but your Claude account can’t change its data. Ask the owner to invite you as an Editor.</p>' : ''}
     </div></div></div>`;
-  root.querySelector('[data-shop]') && (root.querySelector('[data-shop]').onclick = () => { SY.staffLogin = false; st.err = ''; UI.render(); });
+  root.querySelector('[data-shop]') && (root.querySelector('[data-shop]').onclick = () => { SY.staffLogin = false; st.err = ''; if (UI.parseDocLink(location.hash)) history.replaceState(null, '', location.pathname); UI.render(); });
   root.querySelectorAll('[data-who]').forEach(b => b.onclick = () => { st.who = b.dataset.who; st.err = ''; root.querySelectorAll('[data-who]').forEach(x => x.classList.toggle('on', x === b)); root.querySelector('#l-pin')?.focus(); });
   root.querySelector('[data-seed]') && (root.querySelector('[data-seed]').onclick = e => { const p = root.querySelector('[data-prog]'); UI.run(e.target, () => SY.loadSeed((d, t, note) => p.textContent = note || `Loading ${d} / ${t}…`), 'Starting data loaded').then(() => UI.render()); });
   const f = root.querySelector('[data-f]');
   f && (f.onsubmit = e => { e.preventDefault();
     { const s = S.staff[st.who]; if (!s) { st.err = 'Tap your name first.'; return UI.render(); } if (root.querySelector('#l-pin').value !== String(s.pin)) { st.err = 'Wrong PIN.'; return UI.render(); }
       SY.session = {staff: {id: s.id, name: s.name, role: s.role}}; }
-    st.err = ''; SY.staffLogin = false; U.store.set('session', SY.session); location.hash = 'dashboard'; UI.render(); });
+    st.err = ''; SY.staffLogin = false; U.store.set('session', SY.session); if (UI.parseDocLink(location.hash)) UI.render(); else location.hash = 'dashboard'; UI.render(); });
 }};
 
 /* ================= CUSTOMER SHOP (opens by default · guest checkout · accounts · rewards) ================= */
@@ -71,6 +71,8 @@ UI.accountModal = (mode = 'in') => {
   };
 };
 
+const storeAddr = id => { const l = SY.loc(id) || {}; return `<div class="small"><b>${esc(l.name || '')}</b>${l.address ? `<br>${esc(l.address)}` : ''}${l.hours ? `<br><span class="muted">${esc(l.hours)}</span>` : ''}</div>`; };
+UI.storeAddr = storeAddr;
 const retWindowOk = o => { const d = (o.fulfilledAt || o.history?.slice().reverse().find(h => /ulfilled/.test(h.status))?.at || o.createdAt || '').slice(0, 10); return d && U.daysBetween(d, U.today()) <= O.RETURN_DAYS; };
 UI.returnRequestModal = soId => {
   const o = S.salesOrders[soId], can = O.returnable(soId).filter(c => c.max > 0);
@@ -101,7 +103,7 @@ UI.returnRequestModal = soId => {
     m.close(); ps().tab = 'orders'; UI.render(); UI.returnCode(r.id);
   }, 'Request sent');
 };
-UI.returnCode = id => { const r = S.rmas[id] || {}; UI.modal({title: 'Your return code', body: `<div class="stack" style="text-align:center"><div style="background:#fff;border-radius:12px;padding:14px;display:inline-block;margin:0 auto;width:min(280px,100%)">${UI.qr(id, 7)}</div>
+UI.returnCode = id => { const r = S.rmas[id] || {}; UI.modal({title: 'Your return code', body: `<div class="stack" style="text-align:center"><div style="background:#fff;border-radius:12px;padding:14px;display:inline-block;margin:0 auto;width:min(280px,100%)">${UI.qr(UI.docUrl('return', id), 6)}</div>
   <div><b style="font-size:22px">${esc(id)}</b><div class="muted">Bring the item${(r.lines || []).length > 1 ? 's' : ''} to ${esc(SY.loc(r.locId)?.name || 'the store')} and show this code. The cashier scans it to finish your ${r.type === 'exchange' ? 'exchange' : 'return'}.</div></div></div>`}); };
 
 SY.Portal = {render(root, soft) {
@@ -167,8 +169,9 @@ SY.Portal = {render(root, soft) {
   $$('[data-inc]').forEach(b => b.onclick = () => { st.cart[b.dataset.inc] = (st.cart[b.dataset.inc] || 0) + 1; st.done = null; UI.render(true); });
   $$('[data-dec]').forEach(b => b.onclick = () => { st.cart[b.dataset.dec] = Math.max(0, (st.cart[b.dataset.dec] || 0) - 1); UI.render(true); });
   $$('[data-qr]').forEach(b => b.onclick = () => { const o = S.salesOrders[b.dataset.qr];
-    UI.modal({title: 'Your pickup code', body: `<div class="stack" style="text-align:center"><div style="background:#fff;border-radius:12px;padding:14px;display:inline-block;margin:0 auto;width:min(280px,100%)">${UI.qr(o.id, 7)}</div>
-      <div><b style="font-size:22px">SO-${o.number}</b><div class="muted">Show this at ${esc(SY.loc(o.locId).name)}. The cashier scans it to hand over your order.</div></div>
+    UI.modal({title: 'Your pickup code', body: `<div class="stack" style="text-align:center"><div style="background:#fff;border-radius:12px;padding:14px;display:inline-block;margin:0 auto;width:min(280px,100%)">${UI.qr(UI.docUrl('pickup', o.id), 6)}</div>
+      <div><b style="font-size:22px">SO-${o.number}</b><div class="muted">Show this at pickup — the cashier scans it to hand over your order. Scanning it with any phone camera opens this order.</div></div>
+      <div class="card flat" style="text-align:left;padding:10px">📍 Pick up at ${storeAddr(o.locId)}<div class="small" style="margin-top:4px">Pickup date: <b>${U.fmtDate(o.dueDate)}</b></div></div>
       <div class="small">${o.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name)}`).join(' · ')}</div></div>`}); });
   $$('[data-cxo]').forEach(b => b.onclick = async () => { if (await UI.confirm('Cancel this order?', 'Your pickup order will be cancelled. Any reward points used go back to your balance.', 'Cancel order')) UI.run(b, () => O.setSOStatus(b.dataset.cxo, 'Cancelled'), 'Order cancelled'); });
   $$('[data-ret]').forEach(b => b.onclick = () => UI.returnRequestModal(b.dataset.ret));
@@ -196,5 +199,26 @@ SY.Portal = {render(root, soft) {
     if (!me) U.store.set('guestOrders', [...guestOrders(), r.id]);
     st.cart = {}; st.promo = ''; st.rewards = 0; st.done = r.number; UI.render(true);
   }, 'Order placed!'));
+}};
+
+/* ---------- public page a QR code opens: #pickup/SO-xxxx or #return/RMA-xxx ---------- */
+SY.PickupPage = {render(root, link) {
+  const isRet = link.kind === 'return', d = isRet ? S.rmas[link.id] : S.salesOrders[link.id];
+  const nm = l => SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name;
+  const status = !d ? '' : isRet ? ({Requested: 'Bring it in', Completed: 'Done', Cancelled: 'Cancelled', Declined: 'Declined'}[d.status] || d.status)
+    : d.status === 'Order Placed' ? (d.lines.every(l => SY.item(l.itemId)?.custom || SY.qty(l.itemId, d.locId) >= l.qty - (l.fulfilled || 0)) ? 'Ready for pickup' : 'Being prepared') : d.status === 'Fulfilled' || d.status === 'Closed' ? 'Picked up' : d.status;
+  root.innerHTML = `<div class="cust-top"><img src="assets/logo-sm.jpg" alt=""><b>Smell Yeah! Candles</b><span style="flex:1"></span><button class="btn sm" data-shop>Shop</button><button class="btn sm ghost" data-staff style="color:#cdb69e">Employee login</button></div>
+    <div class="main cust-main" style="max-width:560px;margin:0 auto"><div class="card" style="text-align:center">
+    ${!d ? `<h2>Code not found</h2><p class="muted">We couldn’t find ${esc(link.id)}. Check the link or ask a team member.</p>` : `
+      <div class="small muted">${isRet ? 'Return / exchange' : 'Pickup order'}</div><h1 style="margin:2px 0">${isRet ? esc(link.id) : 'SO-' + d.number}</h1>
+      <div style="margin:6px 0 12px">${UI.badge(status, /Ready|Done|Picked/.test(status) ? 'ok' : /Cancel|Declin/.test(status) ? 'bad' : 'warn')}</div>
+      <div style="background:#fff;border-radius:12px;padding:12px;display:inline-block;width:min(240px,100%)">${UI.qr(UI.docUrl(link.kind, link.id), 5)}</div>
+      <p class="small muted">Show this screen to the cashier — they scan it to ${isRet ? 'finish your return' : 'hand over your order'}.</p>
+      <div class="card flat" style="text-align:left;padding:12px;margin-top:8px"><b>${isRet ? 'Bringing back' : 'Your order'}</b><div class="small" style="margin-top:4px">${d.lines.map(l => `${l.qty}× ${esc(nm(l))}${l.replaceWith ? ' → ' + esc(SY.item(l.replaceWith)?.name) : ''}`).join('<br>')}</div>
+        ${!isRet ? `<div class="small" style="margin-top:6px">Pickup date: <b>${U.fmtDate(d.dueDate)}</b></div>` : ''}</div>
+      <div class="card flat" style="text-align:left;padding:12px;margin-top:8px">📍 ${UI.storeAddr(d.locId)}</div>`}
+    </div></div>`;
+  root.querySelector('[data-shop]').onclick = () => { history.replaceState(null, '', location.pathname); UI.render(); };
+  root.querySelector('[data-staff]').onclick = () => { if (SY.session?.customer) { SY.session = null; U.store.del('session'); } SY.staffLogin = true; UI.render(); };
 }};
 }
