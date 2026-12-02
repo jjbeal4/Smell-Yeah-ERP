@@ -383,13 +383,13 @@ document.addEventListener('focusout', () => setTimeout(() => { if (UI.pending) U
 UI.ROLES = {
   'Manager': '*',
   'Cashier': ['dashboard', 'pos', 'orders', 'returns', 'inventory', 'barcodes'],
-  'Production Lead': ['dashboard', 'production', 'mrp', 'inventory', 'items', 'barcodes', 'orders'],
-  'Purchasing': ['dashboard', 'purchasing', 'suppliers', 'replenish', 'mrp', 'inventory', 'items', 'barcodes'],
-  'Inventory Clerk': ['dashboard', 'inventory', 'barcodes', 'items', 'purchasing', 'orders', 'production'],
-  'Finance': ['dashboard', 'finance', 'reports', 'suppliers', 'purchasing', 'orders', 'returns'],
+  'Production Lead': ['dashboard', 'production', 'flow', 'mrp', 'inventory', 'items', 'barcodes', 'orders'],
+  'Purchasing': ['dashboard', 'flow', 'purchasing', 'suppliers', 'replenish', 'mrp', 'inventory', 'items', 'barcodes'],
+  'Inventory Clerk': ['dashboard', 'flow', 'inventory', 'barcodes', 'items', 'purchasing', 'orders', 'production'],
+  'Finance': ['dashboard', 'flow', 'finance', 'reports', 'suppliers', 'purchasing', 'orders', 'returns'],
 };
 UI.can = (view, role = SY.session?.staff?.role) => { if (view === 'about') return true; const r = UI.ROLES[role]; if (!r) return view !== 'setup'; return r === '*' || r.includes(view); };
-UI.groups = [['Overview', ['dashboard']], ['Sell', ['pos', 'orders', 'returns']], ['Stock', ['inventory', 'items', 'barcodes']], ['Make', ['production']],
+UI.groups = [['Overview', ['dashboard']], ['Sell', ['pos', 'orders', 'returns']], ['Stock', ['inventory', 'items', 'barcodes']], ['Make', ['production', 'flow']],
   ['Buy', ['purchasing', 'suppliers', 'replenish']], ['Plan', ['mrp', 'forecast']], ['Money', ['finance', 'reports']], ['Assist', ['ask']], ['System', ['setup', 'about']]];
 
 UI.render = (soft) => {
