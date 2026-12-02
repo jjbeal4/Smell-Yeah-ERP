@@ -230,3 +230,5 @@ tr.tot td{font-weight:700;background:var(--card2)}
 .kitthumb i{position:absolute;top:4px;left:4px;font:700 9px/1 sans-serif;letter-spacing:.08em;background:var(--accent,#c4621d);color:#fff;padding:3px 5px;border-radius:4px;font-style:normal}
 
 .sendrc{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:12px}
+
+.pcode{background:#fff;border-radius:12px;padding:10px;margin:0 auto;max-width:100%;overflow:hidden}.pcode svg{width:100%;height:auto;max-width:360px;display:block;margin:0 auto}
