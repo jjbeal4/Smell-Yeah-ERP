@@ -78,7 +78,7 @@ UI.returnRequestModal = soId => {
   const o = S.salesOrders[soId], can = O.returnable(soId).filter(c => c.max > 0);
   const swaps = SY.itemsList(i => i.type === 'finished' && !i.custom);
   const st = {type: 'return', loc: o.locId, lines: can.map(c => ({...c, qty: 0, reason: O.RETURN_REASONS[0], replaceWith: c.itemId}))};
-  const nm = l => SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name;
+  const nm = l => O.lineName(l);
   const m = UI.modal({title: `Return or exchange · SO-${o.number}`, wide: true, body: '<div data-rb></div>', foot: `<button class="btn" data-x>Cancel</button><button class="btn pri" data-go>Submit request</button>`});
   const draw = () => {
     m.$('[data-rb]').innerHTML = `<div class="stack">
@@ -108,10 +108,10 @@ UI.returnCode = id => { const r = S.rmas[id] || {}; UI.modal({title: 'Your retur
 
 SY.Portal = {render(root, soft) {
   const st = ps(), me = SY.session?.customer ? (S.customers[SY.session.customer.id] || SY.session.customer) : null;
-  const prods = SY.itemsList(i => i.type === 'finished' || i.type === 'resale');
+  const prods = SY.itemsList(i => i.type === 'finished' || i.type === 'resale' || i.type === 'kit').sort((a, b) => (a.type === 'kit' ? 0 : 1) - (b.type === 'kit' ? 0 : 1));
   const sell = SY.locList().filter(l => l.sellable);
-  const cartLines = Object.entries(st.cart).filter(([, q]) => q > 0).map(([key, q]) => { const [id, bl] = key.split('|'); return {key, it: SY.item(id), q, blend: bl ? bl.split('+') : null}; }).filter(l => l.it);
-  const lname = l => l.it.custom ? O.customName(l.blend) : l.it.name;
+  const cartLines = Object.entries(st.cart).filter(([, q]) => q > 0).map(([key, q]) => { const [id, bl] = key.split('|'); const kit = bl?.startsWith('k='); return {key, it: SY.item(id), q, blend: bl && !kit ? bl.split('+') : null, parts: kit ? bl.slice(2).split('+').map(x => { const [itemId, n] = x.split('*'); return {itemId, qty: +n}; }) : null}; }).filter(l => l.it);
+  const lname = l => O.lineName({itemId: l.it.id, blend: l.blend, parts: l.parts});
   const rate = +SY.settings().taxRate || 0;
   const pt = me ? O.points(me.id) : null;
   if (!me || st.rewards > (pt?.rewards || 0)) st.rewards = 0;
@@ -133,15 +133,15 @@ SY.Portal = {render(root, soft) {
       <div class="prod">${prods.map(i => { const by = sell.map(l => [l, SY.qty(i.id, l.id)]); const av = C.availability(i.id); const q = st.cart[i.id] || 0;
         return `<div class="pcard">${UI.thumb(i)}
           <b>${esc(i.name)}</b>${i.scent ? `<span class="small muted">${esc(i.scent)}</span>` : ''}<span class="cond" style="font-size:20px;font-weight:700">${U.money(i.price)}</span>
-          ${i.custom ? `<div class="small">Poured to order at the Pour Studio — pick any two scents.</div><button class="btn sm pri" data-blend="${i.id}" style="margin-top:auto">Build your blend</button></div>` : `<div class="small">${by.map(([l, n]) => `<div class="row between"><span>${esc(l.name)}</span>${n > 0 ? `<b style="color:var(--ok)">${n} in stock</b>` : '<span class="muted">out</span>'}</div>`).join('')}${by.every(([, n]) => n <= 0) && av.eta ? `<div class="muted">Back ~${U.fmtShort(av.eta)}</div>` : ''}</div>
+          ${i.type === 'kit' ? `<div class="small">${esc(i.desc || '')}</div><button class="btn sm pri" data-kit="${i.id}" style="margin-top:auto">Build your bundle</button></div>` : i.custom ? `<div class="small">Poured to order at the Pour Studio — pick any two scents.</div><button class="btn sm pri" data-blend="${i.id}" style="margin-top:auto">Build your blend</button></div>` : `<div class="small">${by.map(([l, n]) => `<div class="row between"><span>${esc(l.name)}</span>${n > 0 ? `<b style="color:var(--ok)">${n} in stock</b>` : '<span class="muted">out</span>'}</div>`).join('')}${by.every(([, n]) => n <= 0) && av.eta ? `<div class="muted">Back ~${U.fmtShort(av.eta)}</div>` : ''}</div>
           <div class="row between" style="margin-top:auto"><div class="qty"><button data-dec="${i.id}" aria-label="Less">−</button><span>${q}</span><button data-inc="${i.id}" aria-label="More">+</button></div></div></div>`}`; }).join('')}</div></div>
       <div class="card" style="position:sticky;top:16px"><h2>Your pickup order</h2>
         ${st.done ? `<div class="note" style="margin-bottom:10px">✓ Order SO-${st.done} placed! See <b>My orders</b> for your pickup code.</div>` : ''}
-        ${cartLines.length ? cartLines.map(l => `<div class="row between" style="padding:6px 0;border-bottom:1px dashed var(--line)"><span>${l.q}× ${esc(lname(l))}${l.it.custom ? ` <button class="btn sm ghost" data-rmk="${esc(l.key)}" aria-label="Remove">✕</button>` : ''}</span><b>${U.money(l.q * l.it.price)}</b></div>`).join('') : '<div class="empty">Add candles to start an order.</div>'}
+        ${cartLines.length ? cartLines.map(l => `<div class="row between" style="padding:6px 0;border-bottom:1px dashed var(--line)"><span>${l.q}× ${esc(lname(l))}${l.it.custom || l.parts ? ` <button class="btn sm ghost" data-rmk="${esc(l.key)}" aria-label="Remove">✕</button>` : ''}</span><b>${U.money(l.q * l.it.price)}</b></div>`).join('') : '<div class="empty">Add candles to start an order.</div>'}
         <div class="fields" style="margin-top:12px"><div><label for="pc-l">Pick up at</label><select id="pc-l">${UI.locOptions(st.loc, l => l.sellable)}</select></div><div><label for="pc-d">Pickup date</label><input id="pc-d" type="date" min="${U.today()}" value="${st.date}"></div></div>
         ${!me ? `<div class="fields" style="margin-top:8px"><div><label for="pc-n">Your name</label><input id="pc-n" value="${esc(st.gname)}" autocomplete="name" placeholder="For the pickup order"></div><div><label for="pc-p">Phone</label><input id="pc-p" type="tel" value="${esc(st.gphone)}" autocomplete="tel" placeholder="801-555-0100"></div></div>
           <div class="small muted" style="margin-top:4px">Checking out as a guest — no account needed. <a href="#" data-acct="up">Create an account</a> to earn ${cartLines.length ? Math.floor(d.sub - d.disc) + ' points on this order' : 'points on every order'}.</div>` : ''}
-        ${cartLines.some(l => !l.it.custom && SY.qty(l.it.id, st.loc) < l.q) ? `<div class="note small" style="margin-top:8px">Some items aren’t in stock at ${esc(SY.loc(st.loc).name)} yet — we’ll move or pour them before pickup.</div>` : ''}
+        ${cartLines.some(l => !l.it.custom && SY.lineAvail({itemId: l.it.id, parts: l.parts}, st.loc) < l.q) ? `<div class="note small" style="margin-top:8px">Some items aren’t in stock at ${esc(SY.loc(st.loc).name)} yet — we’ll move or pour them before pickup.</div>` : ''}
         ${UI.promoBox('pc', st.promo)}
         ${me ? UI.rewardsBox(me.id, st.rewards, 'pc', d.sub - d.promoOff) : ''}
         <div class="totals" style="margin-top:10px"><div><span>Subtotal</span><span>${U.money(d.sub)}</span></div>${d.promoOff ? `<div><span>Promo ${esc(st.promo.toUpperCase())} (${d.pct}% off)</span><span>−${U.money(d.promoOff)}</span></div>` : ''}${d.rewardOff ? `<div><span>Rewards</span><span>−${U.money(d.rewardOff)}</span></div>` : ''}<div><span>Tax</span><span>${U.money(tax)}</span></div><div class="grand"><span>Pay at pickup</span><span>${U.money(d.sub - d.disc + tax)}</span></div></div>
@@ -154,8 +154,8 @@ SY.Portal = {render(root, soft) {
         ${pt.rewards ? `<div class="note" style="margin-top:12px">🎉 You have <b>${pt.rewards} reward${pt.rewards > 1 ? 's' : ''}</b> ready — $${pt.rewards * O.REWARD.value} off. Use it at checkout online or tell the cashier in store.</div>` : ''}
         <div class="kpis" style="margin-top:14px">${UI.kpi('Points earned', pt.earned)}${UI.kpi('Points used', pt.redeemed)}${UI.kpi('Rewards available', '$' + pt.rewards * O.REWARD.value)}</div>
         <h3>How it works</h3><ul class="small"><li>Earn 1 point for every $1 you spend (after discounts, before tax), online or in store.</li><li>Every 100 points = $10 off your order.</li><li>Points from pickup orders post when you pick up.</li><li>Have a promo code like <b>CANDLES10</b>? Use it at checkout too.</li></ul></div>`
-    : `<h2>My orders</h2>${!me && !mine.length ? '<div class="empty">No orders yet. Guest orders placed on this device show up here — or sign in to see all your orders.</div>' : UI.table([{h: 'Order', f: o => `<b>SO-${o.number}</b>`}, {h: 'Placed', f: o => U.fmtTime(o.createdAt)}, {h: 'Pickup', f: o => `${U.fmtShort(o.dueDate)} · ${esc(SY.loc(o.locId)?.name)}`}, {h: 'Items', f: o => o.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name)}`).join('<br>') + (o.promo ? `<div class="small muted">Promo ${esc(o.promo)}</div>` : '') + (o.pointsRedeemed ? `<div class="small muted">${o.pointsRedeemed} pts used</div>` : '')}, {h: 'Total', n: 1, f: o => U.money(soTotal(o))},
-        {h: 'Status', f: o => o.status === 'Order Placed' ? (o.lines.every(l => SY.item(l.itemId)?.custom || SY.qty(l.itemId, o.locId) >= l.qty - (l.fulfilled || 0)) ? UI.badge('Ready for pickup', 'ok') : UI.badge(o.partial ? 'Partly picked up · rest on the way' : 'Waiting on stock', 'warn')) : o.status === 'Fulfilled' ? UI.badge('Picked up', 'info') : UI.status(o.status)},
+    : `<h2>My orders</h2>${!me && !mine.length ? '<div class="empty">No orders yet. Guest orders placed on this device show up here — or sign in to see all your orders.</div>' : UI.table([{h: 'Order', f: o => `<b>SO-${o.number}</b>`}, {h: 'Placed', f: o => U.fmtTime(o.createdAt)}, {h: 'Pickup', f: o => `${U.fmtShort(o.dueDate)} · ${esc(SY.loc(o.locId)?.name)}`}, {h: 'Items', f: o => o.lines.map(l => `${l.qty}× ${esc(O.lineName(l))}`).join('<br>') + (o.promo ? `<div class="small muted">Promo ${esc(o.promo)}</div>` : '') + (o.pointsRedeemed ? `<div class="small muted">${o.pointsRedeemed} pts used</div>` : '')}, {h: 'Total', n: 1, f: o => U.money(soTotal(o))},
+        {h: 'Status', f: o => o.status === 'Order Placed' ? (o.lines.every(l => SY.lineAvail(l, o.locId) >= l.qty - (l.fulfilled || 0)) ? UI.badge('Ready for pickup', 'ok') : UI.badge(o.partial ? 'Partly picked up · rest on the way' : 'Waiting on stock', 'warn')) : o.status === 'Fulfilled' ? UI.badge('Picked up', 'info') : UI.status(o.status)},
         {h: '', f: o => `<div class="row" style="flex-wrap:nowrap">${o.status === 'Order Placed' ? `<button class="btn sm pri" data-qr="${o.id}">Pickup code</button>${o.partial ? '' : `<button class="btn sm ghost danger" data-cxo="${o.id}">Cancel</button>`}` : ''}${(o.saleIds || []).length && retWindowOk(o) && O.returnable(o.id).some(c => c.max > 0) ? `<button class="btn sm" data-ret="${o.id}">Return / exchange</button>` : ''}</div>`}], mine, {empty: 'No orders yet.'})}
       ${myRmas.length ? `<h2 style="margin-top:22px">Returns & exchanges</h2>${UI.table([{h: 'Request', f: r => `<b>${esc(r.id)}</b>`}, {h: 'Order', f: r => 'SO-' + (S.salesOrders[r.soId]?.number || '')}, {h: 'Type', f: r => r.type === 'exchange' ? 'Exchange' : 'Return'}, {h: 'Items', f: r => r.lines.map(l => `${l.qty}× ${esc(SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name)}${l.replaceWith ? ' → ' + esc(SY.item(l.replaceWith)?.name) : ''}<div class="small muted">${esc(l.reason)}</div>`).join('')},
         {h: 'Status', f: r => r.status === 'Requested' ? UI.badge('Bring it in', 'warn') : r.status === 'Completed' ? UI.badge(r.type === 'exchange' ? 'Exchanged' : 'Refunded ' + U.money(-U.sum((r.resultIds || []).map(x => S.sales[x]).filter(Boolean), x => x.total)), 'ok') : UI.badge(r.status, 'info')},
@@ -177,6 +177,7 @@ SY.Portal = {render(root, soft) {
   $$('[data-ret]').forEach(b => b.onclick = () => UI.returnRequestModal(b.dataset.ret));
   $$('[data-rcode]').forEach(b => b.onclick = () => UI.returnCode(b.dataset.rcode));
   $$('[data-rcx]').forEach(b => b.onclick = async () => { if (await UI.confirm('Cancel this request?', 'You can start a new return later if you change your mind.', 'Cancel request')) UI.run(b, () => O.setRMAStatus(b.dataset.rcx, 'Cancelled', 'Customer'), 'Request cancelled'); });
+  $$('[data-kit]').forEach(b => b.onclick = () => UI.kitPicker(SY.item(b.dataset.kit), null, parts => { const k = b.dataset.kit + '|k=' + parts.map(p => p.itemId + '*' + p.qty).join('+'); st.cart[k] = (st.cart[k] || 0) + 1; st.done = null; UI.render(true); }));
   $$('[data-blend]').forEach(b => b.onclick = () => UI.blendPicker(bl => { const k = b.dataset.blend + '|' + bl.join('+'); st.cart[k] = (st.cart[k] || 0) + 1; st.done = null; UI.render(true); }));
   $$('[data-rmk]').forEach(b => b.onclick = () => { delete st.cart[b.dataset.rmk]; UI.render(true); });
   $('#pc-l') && ($('#pc-l').onchange = e => { st.loc = e.target.value; UI.render(true); });
@@ -195,7 +196,7 @@ SY.Portal = {render(root, soft) {
       await SY.set('customers', cid, {id: cid, name: st.gname.trim(), phone: st.gphone.trim(), email: '', guest: true, since: U.today()});
     }
     const r = await O.createSO({customerId: cid, locId: st.loc, dueDate: st.date, channel: me ? 'Online pickup' : 'Online pickup (guest)', promo: O.promoPct(st.promo) ? st.promo : '', rewards: st.rewards,
-      lines: cartLines.map(l => ({itemId: l.it.id, qty: l.q, ...(l.blend ? {blend: l.blend} : {})}))});
+      lines: cartLines.map(l => ({itemId: l.it.id, qty: l.q, ...(l.blend ? {blend: l.blend} : {}), ...(l.parts ? {parts: l.parts} : {})}))});
     if (!me) U.store.set('guestOrders', [...guestOrders(), r.id]);
     st.cart = {}; st.promo = ''; st.rewards = 0; st.done = r.number; UI.render(true);
   }, 'Order placed!'));
@@ -204,9 +205,9 @@ SY.Portal = {render(root, soft) {
 /* ---------- public page a QR code opens: #pickup/SO-xxxx or #return/RMA-xxx ---------- */
 SY.PickupPage = {render(root, link) {
   const isRet = link.kind === 'return', d = isRet ? S.rmas[link.id] : S.salesOrders[link.id];
-  const nm = l => SY.item(l.itemId)?.custom ? O.customName(l.blend) : SY.item(l.itemId)?.name;
+  const nm = l => O.lineName(l);
   const status = !d ? '' : isRet ? ({Requested: 'Bring it in', Completed: 'Done', Cancelled: 'Cancelled', Declined: 'Declined'}[d.status] || d.status)
-    : d.status === 'Order Placed' ? (d.lines.every(l => SY.item(l.itemId)?.custom || SY.qty(l.itemId, d.locId) >= l.qty - (l.fulfilled || 0)) ? 'Ready for pickup' : 'Being prepared') : d.status === 'Fulfilled' || d.status === 'Closed' ? 'Picked up' : d.status;
+    : d.status === 'Order Placed' ? (d.lines.every(l => SY.lineAvail(l, d.locId) >= l.qty - (l.fulfilled || 0)) ? 'Ready for pickup' : 'Being prepared') : d.status === 'Fulfilled' || d.status === 'Closed' ? 'Picked up' : d.status;
   root.innerHTML = `<div class="cust-top"><img src="assets/logo-sm.jpg" alt=""><b>Smell Yeah! Candles</b><span style="flex:1"></span><button class="btn sm" data-shop>Shop</button><button class="btn sm ghost" data-staff style="color:#cdb69e">Employee login</button></div>
     <div class="main cust-main" style="max-width:560px;margin:0 auto"><div class="card" style="text-align:center">
     ${!d ? `<h2>Code not found</h2><p class="muted">We couldn’t find ${esc(link.id)}. Check the link or ask a team member.</p>` : `
