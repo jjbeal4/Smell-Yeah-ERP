@@ -212,17 +212,50 @@ UI.register('pos', {title: 'Point of Sale', sub: 'Scan or tap items · completin
     });
   }});
 
+/* plain-text receipt for texting / emailing */
+UI.receiptText = r => {
+  const cust = r.customerId ? S.customers[r.customerId] : null, L = SY.loc(r.locId) || {};
+  const lines = [`SMELL YEAH! CANDLES`, `${L.name || ''}${L.address ? ' · ' + L.address : ''}`, U.fmtTime(r.at), '',
+    `${r.type === 'sale' ? 'Receipt' : r.type === 'exchange' ? 'Exchange' : 'Return'} #${r.number}${cust ? ' · ' + cust.name : ''}`, ''];
+  r.lines.forEach(l => lines.push(`${l.qty} × ${l.name}  ${U.money(l.revenue)}`));
+  lines.push('', `Subtotal  ${U.money(r.subtotal)}`);
+  if (r.discount) lines.push(`Discount${r.promo ? ' (' + r.promo + ')' : ''}${r.rewardOff ? ' (rewards)' : ''}  −${U.money(r.discount)}`);
+  lines.push(`Tax  ${U.money(r.tax)}`, `${r.total < 0 ? 'REFUND' : 'TOTAL'}  ${U.money(Math.abs(r.total))}  (${r.payment})`);
+  if (cust && !cust.guest && r.type === 'sale') { const pt = O.points(cust.id); lines.push('', `★ Rewards: +${Math.max(0, Math.floor(r.subtotal - r.discount))} pts · balance ${pt.balance} pts`); }
+  lines.push('', r.total < 0 ? 'Sorry it wasn’t a match — we made it right. Come smell us again.' : 'Thanks for lighting one up 🔥 Smell you later.');
+  return lines.join('\n');
+};
+const sendLog = r => (S.sales[r.id]?.receiptSent || r.receiptSent || []).map(x => `<div class="small muted">✓ ${x.via === 'sms' ? 'Texted' : 'Emailed'} to ${esc(x.to)} · ${U.fmtTime(x.at)}</div>`).join('');
+UI.sendReceipt = async (r, via, to) => {
+  to = String(to || '').trim();
+  if (via === 'sms' && to.replace(/\D/g, '').length < 10) throw Object.assign(new Error('Enter a 10-digit phone number.'), {user: true});
+  if (via === 'email' && !/^\S+@\S+\.\S+$/.test(to)) throw Object.assign(new Error('Enter a valid email address.'), {user: true});
+  const body = UI.receiptText(r), subj = `Your Smell Yeah! receipt #${r.number}`;
+  const href = via === 'sms' ? `sms:${to.replace(/[^\d+]/g, '')}${/iPhone|iPad|Mac/.test(navigator.userAgent) ? '&' : '?'}body=${encodeURIComponent(body)}` : `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`;
+  const a = document.createElement('a'); a.href = href; a.target = '_blank'; a.rel = 'noopener'; document.body.append(a); a.click(); a.remove();
+  const cust = r.customerId ? S.customers[r.customerId] : null;
+  if (cust && !cust.guest) { if (via === 'sms' && !cust.phone) await SY.update('customers', r.customerId, {phone: to}); if (via === 'email' && !cust.email) await SY.update('customers', r.customerId, {email: to}); }
+  if (r.id && S.sales[r.id]) await SY.update('sales', r.id, {receiptSent: [...(S.sales[r.id].receiptSent || []), {via, to, at: U.now(), by: SY.who?.() || 'Customer'}]});
+};
 UI.receipt = r => {
   const cust = r.customerId ? S.customers[r.customerId] : null;
   UI.modal({title: (r.type === 'sale' ? 'Sale complete' : r.type === 'exchange' ? 'Exchange complete' : 'Return complete'), body: `<div class="receipt">
-    <div class="c"><b style="font-size:16px">SMELL YEAH! CANDLES</b><br>${esc(SY.loc(r.locId)?.name)} · Provo, UT<br>${U.fmtTime(r.at)}</div><hr>
+    <div class="c"><b style="font-size:16px">SMELL YEAH! CANDLES</b><br>${esc(SY.loc(r.locId)?.name)}<br>${esc(SY.loc(r.locId)?.address || 'Provo, UT')}<br>${U.fmtTime(r.at)}</div><hr>
     <div class="r"><span>${r.type.toUpperCase()} #${r.number}</span><span>${esc(r.staff)}</span></div>${cust ? `<div>Customer: ${esc(cust.name)}</div>` : ''}<hr>
     ${r.lines.map(l => `<div>${esc(l.name)}</div><div class="r"><span>&nbsp;&nbsp;${l.qty} × ${U.money(l.price)}${l.discount ? ` (−${U.money(l.discount)})` : ''}</span><span>${U.money(l.revenue)}</span></div>${l.reason ? `<div>&nbsp;&nbsp;Reason: ${esc(l.reason)}</div>` : ''}`).join('')}<hr>
     <div class="r"><span>Subtotal</span><span>${U.money(r.subtotal)}</span></div>${r.discount ? `<div class="r"><span>Discount${r.promo ? ' · ' + esc(r.promo) : ''}${r.rewardOff ? ' · rewards' : ''}</span><span>−${U.money(r.discount)}</span></div>` : ''}
     <div class="r"><span>Tax ${U.pct(+SY.settings().taxRate, 2)}</span><span>${U.money(r.tax)}</span></div>
     <div class="r" style="font-weight:700;font-size:15px"><span>${r.total < 0 ? 'REFUND' : 'TOTAL'}</span><span>${U.money(Math.abs(r.total))}</span></div>
-    <div class="r"><span>Paid by</span><span>${esc(r.payment)}</span></div>${cust && !cust.guest && r.type === 'sale' ? (pt => `<hr><div class="r"><span>Points earned</span><span>+${Math.max(0, Math.floor(r.subtotal - r.discount))}</span></div>${r.pointsRedeemed ? `<div class="r"><span>Points used</span><span>−${r.pointsRedeemed}</span></div>` : ''}<div class="r"><span>Rewards balance</span><span>${pt.balance} pts</span></div>`)(O.points(cust.id)) : ''}<hr><div class="c">Thanks for lighting one up.<br>Returns within 30 days with receipt.</div>${r.id ? `<div class="c" style="margin-top:8px">${UI.barcodeSVG(r.id, {height: 40, fontSize: 12, width: 1.6})}</div>` : ''}</div>`,
-    foot: `<button class="btn" data-copy>Copy receipt text</button><button class="btn pri" data-print>Print receipt</button>`, onMount: m => { m.$('[data-copy]').onclick = () => navigator.clipboard?.writeText(m.$('.receipt').innerText).then(() => UI.toast('Copied'), () => {}); m.$('[data-print]').onclick = () => UI.print(m.$('.receipt').outerHTML, 'Receipt'); }});
+    <div class="r"><span>Paid by</span><span>${esc(r.payment)}</span></div>${cust && !cust.guest && r.type === 'sale' ? (pt => `<hr><div class="r"><span>Points earned</span><span>+${Math.max(0, Math.floor(r.subtotal - r.discount))}</span></div>${r.pointsRedeemed ? `<div class="r"><span>Points used</span><span>−${r.pointsRedeemed}</span></div>` : ''}<div class="r"><span>Rewards balance</span><span>${pt.balance} pts</span></div>`)(O.points(cust.id)) : ''}<hr><div class="c">${r.total < 0 ? 'Sorry it wasn’t a match — we made it right.' : 'Thanks for lighting one up 🔥 Smell you later.'}<br>Returns within 30 days with receipt.</div>${r.id ? `<div class="c" style="margin-top:8px">${UI.barcodeSVG(r.id, {height: 40, fontSize: 12, width: 1.6})}</div>` : ''}</div>`,
+    foot: `<button class="btn" data-copy>Copy</button><button class="btn" data-print>Print</button>`, onMount: m => {
+      m.$('[data-copy]').onclick = () => navigator.clipboard?.writeText(UI.receiptText(r)).then(() => UI.toast('Copied'), () => {}); m.$('[data-print]').onclick = () => UI.print(m.$('.receipt').outerHTML, 'Receipt');
+      const box = document.createElement('div'); box.className = 'sendrc';
+      box.innerHTML = `<b>Send the receipt</b><div class="row" style="flex-wrap:nowrap;margin-top:6px"><input id="rc-ph" type="tel" placeholder="Phone number" value="${esc(cust?.phone || '')}" style="flex:1"><button class="btn sm pri" data-sms>💬 Text</button></div>
+        <div class="row" style="flex-wrap:nowrap;margin-top:6px"><input id="rc-em" type="email" placeholder="Email address" value="${esc(cust?.email || '')}" style="flex:1"><button class="btn sm pri" data-mail>✉️ Email</button></div><div data-log style="margin-top:4px">${sendLog(r)}</div>`;
+      m.$('.receipt').before(box);
+      const go = (via, el) => e => UI.run(e.currentTarget, async () => { await UI.sendReceipt(r, via, m.$(el).value); m.$('[data-log]').innerHTML = sendLog({...r, receiptSent: S.sales[r.id]?.receiptSent}); }, via === 'sms' ? 'Opening Messages…' : 'Opening Mail…');
+      m.$('[data-sms]').onclick = go('sms', '#rc-ph'); m.$('[data-mail]').onclick = go('email', '#rc-em');
+    }});
 };
 
 /* ================= SALES ORDERS ================= */
