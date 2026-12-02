@@ -13,9 +13,9 @@ def iso(d): return d.isoformat()
 def ts(d, h=10, m=0): return dt.datetime(d.year, d.month, d.day, h, m).isoformat() + ":00" if False else f"{d.isoformat()}T{h:02d}:{m:02d}:00"
 
 locations = [
-    {"id": "WH", "name": "Raw Materials Warehouse", "short": "Warehouse", "kind": "warehouse", "sellable": False},
-    {"id": "STU", "name": "Pour Studio", "short": "Studio", "kind": "production", "sellable": True},
-    {"id": "STR", "name": "Provo Storefront", "short": "Storefront", "kind": "retail", "sellable": True},
+    {"id": "WH", "name": "Raw Materials Warehouse", "short": "Warehouse", "kind": "warehouse", "sellable": False, "address": "1847 N Wick Way, Unit C, Provo, UT 84604"},
+    {"id": "STU", "name": "Pour Studio", "short": "Studio", "kind": "production", "sellable": True, "address": "1847 N Wick Way, Unit B, Provo, UT 84604", "hours": "Pickup Mon–Fri 9am–5pm"},
+    {"id": "STR", "name": "Provo Storefront", "short": "Storefront", "kind": "retail", "sellable": True, "address": "1847 N Wick Way, Unit A, Provo, UT 84604", "hours": "Mon–Sat 10am–8pm"},
 ]
 
 suppliers = [

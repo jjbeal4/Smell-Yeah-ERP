@@ -46,7 +46,10 @@ UI.rewardsBox = (cid, n, key, maxDollars = Infinity) => { const c = S.customers[
     ${pt.rewards ? `<div class="row" style="margin-top:6px"><label for="${key}-rw" style="margin:0">Use rewards</label><select id="${key}-rw" style="width:auto">${Array.from({length: can + 1}, (_, k) => `<option value="${k}" ${k === n ? 'selected' : ''}>${k ? `${k * R.per} pts → $${k * R.value} off` : 'Not this time'}</option>`).join('')}</select></div>` : ''}</div>`; };
 UI.rewardsWire = (el, key, cb) => { const s = el.querySelector('#' + key + '-rw'); if (s) s.onchange = () => cb(+s.value); };
 /* open a scanned document code: receipts (R-/RT-/X-), sales orders / pickup codes (SO-) */
+UI.docUrl = (kind, id) => location.origin + location.pathname + '#' + kind + '/' + encodeURIComponent(id);
+UI.parseDocLink = raw => { const m = String(raw || '').match(/#(pickup|return)\/([^?#\s]+)/i); return m ? {kind: m[1].toLowerCase(), id: decodeURIComponent(m[2]).toUpperCase()} : null; };
 UI.openDoc = code => {
+  const lk = UI.parseDocLink(code); if (lk) code = lk.id;
   code = String(code).trim().toUpperCase();
   if (S.sales[code]) { setTimeout(() => UI.receipt({id: code, ...S.sales[code]}), 450); return 'Receipt ' + code; }
   if (S.salesOrders[code]) { setTimeout(() => UI.soDetail?.(code), 450); return 'Order ' + code; }
@@ -395,6 +398,12 @@ UI.groups = [['Overview', ['dashboard']], ['Sell', ['pos', 'orders', 'returns']]
 UI.render = (soft) => {
   const root = document.getElementById('root');
   const ready = (SY.status.ready || Object.keys(S.items).length > 0) && Object.keys(S.items).length > 0;
+  // QR deep links: #pickup/SO-7009 or #return/RMA-501
+  const link = UI.parseDocLink(location.hash);
+  if (link && ready) {
+    if (SY.session?.staff) { history.replaceState(null, '', '#' + (link.kind === 'pickup' ? 'orders' : 'returns')); UI.render(); UI.openDoc(link.id); return; }
+    if (!SY.staffLogin) return SY.PickupPage.render(root, link);
+  }
   if (!SY.session) return SY.staffLogin || !SY.db || !ready ? SY.Login.render(root) : SY.Portal.render(root, soft);
   if (SY.session.customer) return SY.Portal.render(root, soft);
   let id = (location.hash || '').slice(1); if (!UI.views[id] || (window.SY_AI_OFF && UI.views[id].ai)) id = 'dashboard';
