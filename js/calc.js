@@ -286,15 +286,35 @@ C.turnover = (days = 90) => cached('turn' + days, () => {
   const turns = avgInv > 0 ? annualCogs / avgInv : 0;
   const received = ledgerIn;
   const sbd = C.salesByDay(from, to);
-  const itemCogs = {}; Object.values(sbd).forEach(d => Object.entries(d).forEach(([id, v]) => itemCogs[id] = (itemCogs[id] || 0) + v.cogs));
+  // units used in the window: products = units sold (net of returns); materials = what those candles consumed (BOM explosion, custom blends split by oil)
+  const used = {}, add = (id, q) => used[id] = (used[id] || 0) + q;
+  Object.values(sbd).forEach(d => Object.entries(d).forEach(([id, v]) => {
+    add(id, v.q); const it = S.items[id];
+    if (it?.custom) Object.entries(SY.O.customParts(id, null, 1)).forEach(([k, q]) => add(k, v.q * q));
+    else (it?.bom || []).forEach(b => add(b.itemId, v.q * b.qty));
+  }));
+  // committed by open orders (placed, not yet picked up) — products directly, materials via BOM
+  const committed = {};
+  Object.values(S.salesOrders).filter(o => o.status === 'Order Placed').forEach(o => (o.lines || []).forEach(l => {
+    const q = Math.max(0, (+l.qty || 0) - (+l.fulfilled || 0)); if (!q) return; const it = S.items[l.itemId];
+    if (it?.custom) Object.entries(SY.O.customParts(l.itemId, l.blend, q)).forEach(([k, x]) => committed[k] = (committed[k] || 0) + x);
+    else { committed[l.itemId] = (committed[l.itemId] || 0) + q; }
+  }));
+  // per-item ledger rollback for the beginning quantity
+  const netMove = {}; Object.values(S.moves).forEach(m => { const d = (m.at || '').slice(0, 10); if (d >= from && d <= to) netMove[m.itemId] = (netMove[m.itemId] || 0) + (m.delta || 0); });
   const byItem = val.rows.map(r => {
-    const ac = (itemCogs[r.it.id] || 0) * 365 / days;
-    // components: usage at cost via BOM explosion
-    let use = ac;
-    if (r.it.type === 'component') { const dem = C.demandAll(days)[r.it.id]; use = (dem?.avg || 0) * 365 * r.cost; }
-    return {...r, annualCogs: use, turns: r.value > 0 ? use / r.value : 0, dos: use > 0 ? r.value / (use / 365) : Infinity};
+    const u = Math.max(0, used[r.it.id] || 0), daily = u / days;
+    const beginQty = Math.max(0, r.qty - (netMove[r.it.id] || 0)), avgQty = (beginQty + r.qty) / 2, avgVal = avgQty * r.cost;
+    const use = daily * 365 * r.cost;                       // annual usage at cost
+    const com = committed[r.it.id] || 0, free = r.qty - com;
+    return {...r, used: u, daily, beginQty, avgQty, avgVal, annualCogs: use, committed: com, free,
+      turns: avgVal > 0 ? use / avgVal : 0, dos: daily > 0 ? r.qty / daily : Infinity, dosAfter: daily > 0 ? Math.max(0, free) / daily : Infinity};
   });
-  return {days, from, to, cogs: p.cogs, annualCogs, begin, end: val.total, avgInv, turns, dio: turns ? 365 / turns : Infinity, byItem, received};
+  const sec = type => { const rs = byItem.filter(r => type === 'other' ? !['component', 'finished'].includes(r.it.type) : r.it.type === type), st = rs.filter(r => !r.it.custom);  // poured-to-order items hold no stock
+    const use = U.sum(st, r => r.annualCogs), avg = U.sum(st, r => r.avgVal), now = U.sum(st, r => r.value);
+    return {rows: rs, use, avg, value: now, turns: avg > 0 ? use / avg : 0, dio: use > 0 ? now / (use / 365) : Infinity, committedVal: U.sum(rs, r => r.committed * r.cost)}; };
+  const sections = {component: sec('component'), finished: sec('finished'), other: sec('other')};
+  return {days, from, to, cogs: p.cogs, annualCogs, begin, end: val.total, avgInv, turns, dio: turns ? 365 / turns : Infinity, byItem, received, sections};
 });
 
 /* ---------- supplier scorecard ---------- */
