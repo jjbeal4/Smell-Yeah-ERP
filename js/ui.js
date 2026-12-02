@@ -109,8 +109,106 @@ UI.csv = (table, name = 'export') => {
   const blob = new Blob([rows.join('\n')], {type: 'text/csv'}), a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = `smell-yeah-${name}-${U.today()}.csv`; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 };
-UI.csvBtn = name => `<button class="btn sm" data-csv="${name}">Export CSV</button>`;
-document.addEventListener('click', e => { const b = e.target.closest?.('[data-csv]'); if (!b) return; UI.csv(document.querySelector('#main .tw table'), b.dataset.csv); });
+UI.csvBtn = name => `<button class="btn sm" data-csv="${name}" title="Download this report as an Excel workbook">⬇ Export to Excel</button>`;
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-csv]'); if (!b) return; UI.exportXlsx(b.dataset.csv, b); });
+
+/* ---------- Excel export (ExcelJS, loaded on first use) ----------
+   Exports what is on screen for the current page/tab: summary cards + every table, with real numbers
+   (currency, %, units) so the sheet can be sorted, summed and charted in Excel. */
+let _xl;
+const loadXL = () => _xl ||= new Promise((ok, no) => { if (window.ExcelJS) return ok(); const sc = document.createElement('script'); sc.src = 'vendor/exceljs.min.js'; sc.onload = ok; sc.onerror = () => { _xl = null; no(new Error('Could not load the Excel exporter.')); }; document.head.append(sc); });
+const xlCell = raw => {
+  const t = String(raw || '').replace(/[−–]/g, '-').replace(/\s+/g, ' ').trim();
+  if (!t || t === '-' || t === '—') return {v: null};
+  let m;
+  if ((m = t.match(/^(-)?\$(-)?([\d,]+(?:\.\d+)?)\s*\/\s*([A-Za-z]+)$/))) return {v: (m[1] || m[2] ? -1 : 1) * +m[3].replace(/,/g, ''), f: `"$"#,##0.00${m[3].split('.')[1]?.length > 2 ? '0' : ''}" / ${m[4]}"`};
+  if ((m = t.match(/^(-)?\$(-)?([\d,]+(?:\.\d+)?)$/))) return {v: (m[1] || m[2] ? -1 : 1) * +m[3].replace(/,/g, ''), f: (m[3].includes('.') ? (m[3].split('.')[1].length > 2 ? '"$"#,##0.000' : '"$"#,##0.00') : '"$"#,##0') + ';[Red]-' + (m[3].includes('.') ? (m[3].split('.')[1].length > 2 ? '"$"#,##0.000' : '"$"#,##0.00') : '"$"#,##0')};
+  if ((m = t.match(/^([+-])?([\d,]*\.?\d+)%$/))) return {v: (m[1] === '-' ? -1 : 1) * +m[2].replace(/,/g, '') / 100, f: '0.0%'};
+  if ((m = t.match(/^(-)?([\d,]*\.?\d+)\s*×(?:\s*\/\s*yr)?$/))) return {v: (m[1] ? -1 : 1) * +m[2].replace(/,/g, ''), f: '0.0"×"'};
+  if ((m = t.match(/^(-)?([\d,]+(?:\.\d+)?)$/))) return {v: (m[1] ? -1 : 1) * +m[2].replace(/,/g, ''), f: m[2].includes('.') ? '#,##0.0#' : '#,##0'};
+  if ((m = t.match(/^(-)?([\d,]+(?:\.\d+)?)\s+([A-Za-z][A-Za-z .()/]{0,18})$/))) { const unit = m[3].trim().replace(/"/g, ''); return {v: (m[1] ? -1 : 1) * +m[2].replace(/,/g, ''), f: (m[2].includes('.') ? '#,##0.0' : '#,##0') + ` "${unit}"`}; }
+  if (t === '∞') return {v: '∞'};
+  return {v: t};
+};
+const cellText = td => { const c = td.cloneNode(true); c.querySelectorAll('button, input, select, canvas, svg, .bar').forEach(x => x.remove()); c.querySelectorAll('div, br').forEach(x => x.before('\n')); return c.textContent.split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean); };
+UI.exportXlsx = async (name = 'export', btn) => {
+  const main = document.querySelector('#main'); const tables = [...(main?.querySelectorAll('table') || [])];
+  if (!main) return;
+  const old = btn?.innerHTML; if (btn) { btn.disabled = true; btn.textContent = 'Preparing…'; }
+  try {
+    await loadXL();
+    const page = document.querySelector('h1')?.firstChild?.textContent.trim() || 'Report';
+    const tab = main.querySelector('.tabs button.on')?.textContent.trim() || '';
+    const title = tab ? `${page} — ${tab}` : page;
+    const from = main.querySelector('input[type=date][id$="-f"]')?.value, to = main.querySelector('input[type=date][id$="-t"]')?.value;
+    const wb = new ExcelJS.Workbook(); wb.creator = 'Smell Yeah! ERP'; wb.created = new Date();
+    const ws = wb.addWorksheet((tab || page).replace(/[\\/?*[\]:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 31) || 'Report', {views: [{showGridLines: false}], pageSetup: {orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: {left: .4, right: .4, top: .5, bottom: .5, header: .2, footer: .2}}});
+    const BROWN = 'FF2B1A12', EMBER = 'FFC4621D', SAND = 'FFF6EDE3', LINE = 'FFE2D3C2';
+    const widths = [];
+    const fit = (i, txt) => { widths[i] = Math.min(48, Math.max(widths[i] || 8, String(txt ?? '').length + 2)); };
+    let maxCols = 4;
+    ws.addRow(['Smell Yeah! Candles']).font = {bold: true, size: 16, color: {argb: EMBER}};
+    ws.addRow([title]).font = {bold: true, size: 13, color: {argb: BROWN}};
+    const meta = [from && to ? `Period: ${U.fmtDate(from)} – ${U.fmtDate(to)}` : null, `Exported ${new Date().toLocaleString('en-US', {month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'})}`, SY.session?.staff ? `by ${SY.session.staff.name}` : null].filter(Boolean).join('  ·  ');
+    ws.addRow([meta]).font = {italic: true, size: 10, color: {argb: 'FF7A6A5C'}};
+    ws.addRow([]);
+    // summary cards
+    const kpis = [...main.querySelectorAll('.kpi')].filter(k => !k.closest('table'));
+    if (kpis.length) {
+      const h = ws.addRow(['Summary', 'Value', 'Detail']); h.eachCell(c => { c.font = {bold: true, color: {argb: 'FFFFFFFF'}}; c.fill = {type: 'pattern', pattern: 'solid', fgColor: {argb: BROWN}}; });
+      kpis.forEach(k => { const l = k.querySelector('.l')?.textContent.trim(), v = xlCell(k.querySelector('.v')?.textContent), d = k.querySelector('.s')?.textContent.replace(/\s+/g, ' ').trim();
+        const r = ws.addRow([l, v.v, d]); if (v.f) r.getCell(2).numFmt = v.f; r.getCell(1).font = {bold: true}; r.getCell(2).font = {bold: true}; r.getCell(2).alignment = {horizontal: 'right'}; fit(0, l); fit(2, (d || '').slice(0, 40)); });
+      ws.addRow([]);
+    }
+    // tables, in page order, each under its heading
+    let wrote = 0, firstText = !!kpis.length;
+    tables.forEach(tb => {
+      const head = [...tb.querySelectorAll('thead tr')].pop(), hdr = head ? [...head.children].map(th => cellText(th).join(' ')) : [];
+      const body = [...tb.querySelectorAll('tbody tr')].map(tr => [...tr.children]), foot = [...tb.querySelectorAll('tfoot tr')].map(tr => [...tr.children]);
+      if (!body.length) return;
+      const ncol = Math.max(hdr.length, ...body.map(r => r.length));
+      // drop columns that are only buttons / bars (empty everywhere)
+      const keep = [...Array(ncol).keys()].filter(i => body.some(r => r[i] && r[i].colSpan === 1 && cellText(r[i]).length));
+      const card = tb.closest('.card'); let heading = card?.querySelector('h3')?.textContent.trim();
+      if (!heading) { let p = tb.closest('.tw') || tb; while ((p = p.previousElementSibling)) { if (/^H[23]$/.test(p.tagName)) { heading = p.textContent.trim(); break; } if (p.querySelector?.('table')) break; } }
+      if (!heading && tables.length > 1) heading = hdr[0] || '';
+      if (heading) { const r = ws.addRow([heading]); r.font = {bold: true, size: 12, color: {argb: BROWN}}; }
+      const ths = head ? [...head.children] : [];
+      const hr = ws.addRow(keep.map(i => hdr[i] || (i === keep[keep.length - 1] ? 'Status' : 'Notes')));
+      hr.height = 20; hr.eachCell((c, ci) => { c.font = {bold: true, color: {argb: 'FFFFFFFF'}}; c.fill = {type: 'pattern', pattern: 'solid', fgColor: {argb: BROWN}}; c.alignment = {vertical: 'middle', wrapText: true, horizontal: ths[keep[ci - 1]]?.classList.contains('n') ? 'right' : 'left'}; fit(ci - 1, (hdr[keep[ci - 1]] || '').slice(0, 22)); });
+      maxCols = Math.max(maxCols, keep.length);
+      const addData = (rows, isFoot) => rows.forEach((cells, ri) => {
+        // section-header rows inside a table (one wide cell)
+        if (cells.length === 1 && cells[0].colSpan > 1) { const r = ws.addRow([cellText(cells[0]).join(' — ')]); r.font = {bold: true, color: {argb: EMBER}}; return; }
+        const vals = [], fmts = []; let col = 0;
+        const byIdx = {}; cells.forEach(td => { byIdx[col] = td; col += td.colSpan || 1; });
+        keep.forEach((i, k) => { const td = byIdx[i]; if (!td) { vals.push(null); return; }
+          const lines = cellText(td);
+          if ((k === 0 && !/^\d+$/.test(lines[0] || '')) || lines.length > 1 && isNaN(xlCell(lines[0]).v)) { if (k === 0) firstText = true; vals.push(lines.join(' — ')); fit(k, lines.join(' — ')); return; }
+          const c = xlCell(lines[0]); vals.push(c.v); fmts[k] = c.f; fit(k, lines[0]); });
+        const r = ws.addRow(vals);
+        r.eachCell({includeEmpty: true}, (c, ci) => { const k = ci - 1; if (k >= keep.length) return; if (fmts[k]) { c.numFmt = fmts[k]; c.alignment = {horizontal: 'right'}; }
+          c.border = {bottom: {style: 'thin', color: {argb: LINE}}};
+          if (isFoot) { c.font = {bold: true}; c.border = {top: {style: 'medium', color: {argb: BROWN}}, bottom: {style: 'double', color: {argb: BROWN}}}; c.fill = {type: 'pattern', pattern: 'solid', fgColor: {argb: SAND}}; }
+          else if (ri % 2) c.fill = {type: 'pattern', pattern: 'solid', fgColor: {argb: 'FFFCF8F3'}}; });
+        if (!isFoot && tb.querySelector('tbody')?.children[ri]?.classList.contains('tot')) r.font = {bold: true};
+      });
+      addData(body, false); addData(foot, true); wrote++;
+      ws.addRow([]);
+    });
+    if (!wrote) { const msg = main.querySelector('.empty')?.textContent.trim() || 'No rows in this report right now.'; ws.addRow([msg]).font = {italic: true}; }
+    ws.columns.forEach((c, i) => { c.width = widths[i] || 12; });
+    ws.getColumn(1).width = firstText ? Math.max(ws.getColumn(1).width, 26) : 6;
+    ws.mergeCells(1, 1, 1, Math.max(4, maxCols)); ws.mergeCells(2, 1, 2, Math.max(4, maxCols)); ws.mergeCells(3, 1, 3, Math.max(4, maxCols));
+    ws.views = [{state: 'frozen', ySplit: 3, showGridLines: false}];
+    ws.headerFooter.oddFooter = '&LSmell Yeah! ERP&C' + title.replace(/&/g, '&&') + '&RPage &P of &N';
+    const buf = await wb.xlsx.writeBuffer();
+    const blob = new Blob([buf], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}), a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `Smell-Yeah-${(tab || name).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${U.today()}.xlsx`; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 800);
+    UI.toast('Excel file downloaded');
+  } catch (err) { console.error(err); UI.toast(err.message || 'Export failed', 'bad'); }
+  finally { if (btn) { btn.disabled = false; btn.innerHTML = old; } }
+};
 
 /* ---------- charts ---------- */
 const charts = new Map();
