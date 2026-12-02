@@ -15,24 +15,31 @@ const bindRange = (el, st, k) => {
 const fs = () => UI.vs('fin', () => ({rg: '30', from: U.addDays(U.today(), -29), to: U.today(), tab: 'pnl'}));
 UI.register('finance', {title: 'Financials', sub: 'Profit & loss, inventory valuation (weighted average cost) and turnover — live from every transaction', icon: 'fin',
   render() {
-    const st = fs(), p = C.pnl(st.from, st.to), val = C.valuation(), tv = C.turnover(90);
-    const line = (l, v, cls = '', pct = '') => `<tr class="${cls}"><td>${l}</td><td class="n">${U.money(v)}</td><td class="n muted">${pct}</td></tr>`;
-    const pnl = `<div class="tw"><table><thead><tr><th>Profit & loss · ${U.fmtDate(st.from)} – ${U.fmtDate(st.to)} (${p.days} days)</th><th class="n">Amount</th><th class="n">% of net sales</th></tr></thead><tbody>
-      ${line('Gross sales', p.gross)}${line('Less: discounts', -p.disc)}${line('Less: returns & allowances', -p.ret)}${line('<b>Net sales</b>', p.netSales, 'tot', '100%')}
-      ${line('Cost of goods sold (weighted average cost)', -p.cogs, '', U.pct(p.cogs / p.netSales))}${line('<b>Gross profit</b>', p.gp, 'tot', U.pct(p.gm))}
+    const st = fs(); if (st.rg) { const r = ranges().find(x => x[0] === st.rg); if (r) { st.from = r[2]; st.to = r[3]; } }  // preset ranges always end today
+    const p = C.pnl(st.from, st.to), val = C.valuation(), tv = C.turnover(90), oo = C.openOrders();
+    const projNet = p.netSales + oo.net, projNoi = p.noi + oo.gp;
+    const line = (l, v, cls = '', pct = '', o = 0, proj = v + o) => `<tr class="${cls}"><td>${l}</td><td class="n">${U.money(v)}</td><td class="n muted">${pct}</td><td class="n" style="color:var(--muted)">${o ? U.money(o) : '—'}</td><td class="n"><b>${U.money(proj)}</b></td></tr>`;
+    const pnl = `<div class="tw"><table><thead><tr><th>Profit & loss · ${U.fmtDate(st.from)} – ${U.fmtDate(st.to)} (${p.days} days)</th><th class="n">Actual</th><th class="n">% of net sales</th><th class="n" title="Placed, not yet picked up">+ Open orders</th><th class="n">Projected</th></tr></thead><tbody>
+      ${line('Gross sales', p.gross, '', '', oo.gross)}${line('Less: discounts (promo codes & rewards)', -p.disc, '', '', -oo.disc)}${line('Less: returns & allowances', -p.ret)}${line('<b>Net sales</b>', p.netSales, 'tot', '100%', oo.net)}
+      ${line('Cost of goods sold (weighted average cost)', -p.cogs, '', U.pct(p.cogs / p.netSales), -oo.cogs)}${line('<b>Gross profit</b>', p.gp, 'tot', U.pct(p.gm), oo.gp)}
       ${line('Inventory write-offs (cycle counts, damage, scrapped returns)', -p.writeoffs, '', U.pct(p.writeoffs / p.netSales))}
       ${p.opexLines.map(([k, v]) => line('Operating expense — ' + esc(k), -v, '', U.pct(v / p.netSales))).join('')}
-      ${line('<b>Net operating income</b>', p.noi, 'tot', U.pct(p.noi / p.netSales))}
-      <tr><td class="muted">Sales tax collected (owed to Utah — a liability, not revenue)</td><td class="n muted">${U.money(p.tax)}</td><td></td></tr></tbody></table></div>`;
+      ${line('<b>Net operating income</b>', p.noi, 'tot', U.pct(p.noi / p.netSales), oo.gp, projNoi)}
+      <tr><td class="muted">Sales tax collected (owed to Utah — a liability, not revenue)</td><td class="n muted">${U.money(p.tax)}</td><td></td><td class="n muted">${oo.tax ? U.money(oo.tax) : '—'}</td><td class="n muted">${U.money(p.tax + oo.tax)}</td></tr></tbody></table></div>
+      <div class="small muted" style="margin-top:6px">Actual = completed sales (register sales, picked-up orders, returns). Revenue is recognized when the customer gets the candles. <b>Open orders</b> are placed but not yet picked up; they move into Actual automatically at pickup and drop out if cancelled.</div>`;
+    const ooT = `<div class="card" style="margin-top:14px"><div class="row between"><h3 style="margin:0">Open orders · booked, not yet recognized</h3><span class="muted small">${oo.count} orders · ${U.num(oo.units)} units</span></div>
+      ${oo.count ? UI.table([{h: 'Order', f: r => `<a href="#" data-so="${r.id}"><b>SO-${r.o.number}</b></a>`}, {h: 'Customer', f: r => esc(S.customers[r.o.customerId]?.name || '') + (S.customers[r.o.customerId]?.guest ? ' <span class="muted small">(guest)</span>' : '')}, {h: 'Channel', f: r => esc(r.o.channel || '')}, {h: 'Placed', f: r => U.fmtTime(r.o.createdAt)}, {h: 'Pickup', f: r => U.fmtShort(r.o.dueDate)},
+        {h: 'Units', n: 1, f: r => r.units}, {h: 'Net sales', n: 1, f: r => U.money(r.net)}, {h: 'COGS', n: 1, f: r => U.money(r.cogs)}, {h: 'Gross profit', n: 1, f: r => `<b>${U.money(r.gp)}</b>`}], oo.rows.sort((a, b) => b.o.number - a.o.number),
+        {foot: `<td colspan="5">Total open orders</td><td class="n">${U.num(oo.units)}</td><td class="n">${U.money(oo.net)}</td><td class="n">${U.money(oo.cogs)}</td><td class="n">${U.money(oo.gp)}</td>`}) : '<div class="empty">No open orders. New orders from the shop or Sales Orders show up here instantly.</div>'}</div>`;
     const valT = `<div class="grid g3" style="margin-bottom:14px">${SY.locList().map(l => UI.kpi(esc(l.name), U.money(val.byLoc[l.id], 0), U.pct(val.byLoc[l.id] / val.total) + ' of total')).join('')}</div>
       ${UI.table([{h: 'Item', f: r => esc(r.it.name)}, {h: 'Type', f: r => UI.badge(r.it.type)}, ...SY.locList().map(l => ({h: esc(l.short), n: 1, f: r => UI.qtyFmt(r.byLoc[l.id], r.it)})), {h: 'Total qty', n: 1, f: r => UI.qtyFmt(r.qty, r.it)}, {h: 'Wtd avg cost', n: 1, f: r => U.money(r.cost, r.cost < 1 ? 3 : 2)}, {h: 'Value', n: 1, f: r => `<b>${U.money(r.value)}</b>`}],
         val.rows.sort((a, b) => b.value - a.value), {foot: `<td colspan="${3 + SY.locList().length}">Total inventory value</td><td></td><td class="n">${U.money(val.total)}</td>`})}`;
     const turnT = `<div class="formula">Inventory turnover = annualized COGS ÷ average inventory = (${U.money(tv.cogs, 0)} × 365/${tv.days}) ÷ ((${U.money(tv.begin, 0)} begin + ${U.money(tv.end, 0)} now) ÷ 2) = <b>${tv.turns.toFixed(2)}× per year</b> · days inventory on hand = 365 ÷ turns = <b>${Math.round(tv.dio)} days</b><br>
       Beginning value is rolled back through the inventory ledger: today’s value − net value of every logged movement in the window (${U.money(tv.received, 0)}). Prior-POS history has no ledger, so for that period the system uses today’s value.</div>
       <h3 style="margin-top:14px">By item (annualized usage at cost ÷ current value)</h3>${UI.table([{h: 'Item', f: r => esc(r.it.name)}, {h: 'Value on hand', n: 1, f: r => U.money(r.value)}, {h: 'Annual usage at cost', n: 1, f: r => U.money(r.annualCogs, 0)}, {h: 'Turns / yr', n: 1, f: r => `<b>${r.turns.toFixed(1)}</b>`}, {h: 'Days on hand', n: 1, f: r => isFinite(r.dos) ? Math.round(r.dos) : '∞'}, {h: '', f: r => r.turns < 3 ? UI.badge('Slow', 'warn') : r.turns > 15 ? UI.badge('Fast', 'ok') : ''}], tv.byItem.filter(r => r.value > 0).sort((a, b) => a.turns - b.turns))}`;
-    return `<div class="grid g4" style="margin-bottom:14px">${UI.kpi('Net sales', U.money(p.netSales, 0), `${U.num(p.units)} units`, 'accent')}${UI.kpi('Gross margin', U.pct(p.gm), `Gross profit ${U.money(p.gp, 0)}`)}${UI.kpi('Net operating income', U.money(p.noi, 0), U.pct(p.noi / p.netSales) + ' of sales')}${UI.kpi('Inventory turnover', tv.turns.toFixed(1) + '×', `${Math.round(tv.dio)} days on hand · value ${U.money(val.total, 0)}`)}</div>
+    return `<div class="grid g4" style="margin-bottom:14px">${UI.kpi('Net sales', U.money(p.netSales, 0), `${U.num(p.units)} units${oo.count ? ` · +${U.money(oo.net, 0)} in ${oo.count} open orders` : ''}`, 'accent')}${UI.kpi('Gross margin', U.pct(p.gm), `Gross profit ${U.money(p.gp, 0)}`)}${UI.kpi('Net operating income', U.money(p.noi, 0), `${U.pct(p.noi / p.netSales)} of sales · projected ${U.money(projNoi, 0)}`)}${UI.kpi('Inventory turnover', tv.turns.toFixed(1) + '×', `${Math.round(tv.dio)} days on hand · value ${U.money(val.total, 0)}`)}</div>
       <div class="tabs">${[['pnl', 'Profit & loss'], ['margin', 'Margin by product'], ['val', 'Inventory valuation'], ['turn', 'Inventory turnover'], ['ap', 'Accounts payable']].map(([k, l]) => `<button data-tab="${k}" class="${st.tab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      ${st.tab === 'pnl' ? `<div class="toolbar">${rangeBar(st, 'fn')}<span style="flex:1"></span>${UI.csvBtn('pnl')}</div><div class="grid g-side">${pnl}<div class="card"><h3>Monthly results</h3><div class="fig lg"><canvas id="ch-pl"></canvas></div></div></div>`
+      ${st.tab === 'pnl' ? `<div class="toolbar">${rangeBar(st, 'fn')}<span style="flex:1"></span>${UI.csvBtn('pnl')}</div>${pnl}${ooT}<div class="card" style="margin-top:14px"><h3>Monthly results</h3><div class="fig lg"><canvas id="ch-pl"></canvas></div></div>`
         : st.tab === 'margin' ? marginT(st) : st.tab === 'ap' ? apT() : `<div class="row end" style="margin-bottom:10px">${UI.csvBtn(st.tab)}</div>` + (st.tab === 'val' ? valT : turnT)}`;
   },
   after(el) {
@@ -41,6 +48,7 @@ UI.register('finance', {title: 'Financials', sub: 'Profit & loss, inventory valu
     if (st.tab === 'margin') bindRange(el, st, 'mg');
     if (st.tab !== 'pnl') return;
     bindRange(el, st, 'fn');
+    el.querySelectorAll('[data-so]').forEach(a => a.onclick = e => { e.preventDefault(); UI.soDetail?.(a.dataset.so); });
     const months = []; let d = histStart().slice(0, 7) + '-01';
     while (d <= U.today()) { const end = U.addDays(U.iso(new Date(U.parse(d).getFullYear(), U.parse(d).getMonth() + 1, 1)), -1); months.push([d, end > U.today() ? U.today() : end]); d = U.addDays(end, 1); }
     const ps = months.map(([a, b]) => C.pnl(a, b));

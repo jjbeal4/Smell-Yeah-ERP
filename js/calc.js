@@ -245,6 +245,23 @@ C.pnl = (from, to) => cached('pnl' + from + to, () => {
   return {from, to, days, gross, disc, ret, netSales, cogs, gp, gm: netSales ? gp / netSales : 0, writeoffs, adj, wo, opexLines, opex, noi, units, tax};
 });
 
+/* Open orders = placed but not yet picked up / fulfilled. Not revenue yet (recognized at pickup),
+   but shown as booked sales so managers see what's coming. Values use the price after promo & rewards, cost at today's weighted average. */
+C.openOrders = () => cached('open', () => {
+  const rows = Object.entries(S.salesOrders).filter(([, o]) => o.status === 'Order Placed').map(([id, o]) => {
+    let gross = 0, cogs = 0, units = 0;
+    o.lines.forEach(l => { const q = Math.max(0, (+l.qty || 0) - (+l.fulfilled || 0)); if (!q) return; const it = SY.item(l.itemId); units += q; gross += q * (+l.price || it?.price || 0);
+      let unit = +it?.avgCost || 0;
+      if (it?.custom && SY.O.customParts) unit = U.sum(Object.entries(SY.O.customParts(l.itemId, l.blend, 1)), ([pid, pq]) => pq * (+SY.item(pid)?.avgCost || 0));
+      cogs += q * unit; });
+    const disc = gross * (+o.promoPct || 0) / 100 + ((o.saleIds || []).length ? 0 : Math.min(+o.rewardOff || 0, gross * (1 - (+o.promoPct || 0) / 100)));
+    const net = gross - disc;
+    return {id, o, units, gross, disc, net, cogs, gp: net - cogs, tax: net * (+SY.settings().taxRate || 0)};
+  }).filter(r => r.units > 0);
+  const t = k => U.sum(rows, r => r[k]);
+  return {rows, count: rows.length, units: t('units'), gross: t('gross'), disc: t('disc'), net: t('net'), cogs: t('cogs'), gp: t('gp'), tax: t('tax')};
+});
+
 C.valuation = () => cached('val', () => {
   const rows = SY.itemsList().map(it => {
     const byLoc = {}; SY.locList().forEach(l => byLoc[l.id] = SY.qty(it.id, l.id));
