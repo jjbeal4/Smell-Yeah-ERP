@@ -262,6 +262,79 @@ C.openOrders = () => cached('open', () => {
   return {rows, count: rows.length, units: t('units'), gross: t('gross'), disc: t('disc'), net: t('net'), cogs: t('cogs'), gp: t('gp'), tax: t('tax')};
 });
 
+/* ---------- Transactions ledger (paper trail) ----------
+   Every business event, rebuilt from its source document, with its effect on money and on stock.
+   Money columns: rev (net sales), cogs, wo (inventory write-offs), inv (inventory $ on the balance sheet),
+   cash (money in/out of the till or bank), ap (owed to suppliers), tax (sales tax owed to Utah), booked (orders placed, not revenue yet). */
+C.ledger = (from, to) => cached('ledger' + from + to, () => {
+  const ev = [], inR = at => { const d = (at || '').slice(0, 10); return d >= from && d <= to; };
+  const movesBy = {}; Object.values(S.moves).forEach(m => (movesBy[m.ref] ||= []).push(m));
+  const stockOf = (ref, filter = () => true) => (movesBy[ref] || []).filter(filter).map(m => ({itemId: m.itemId, locId: m.locId, qty: m.delta, cost: U.r2(m.delta * (m.unitCost || 0))}));
+  const nm = id => SY.item(id)?.name || id, cust = id => S.customers[id]?.name || 'Walk-in';
+  const push = e => ev.push({rev: 0, cogs: 0, wo: 0, inv: 0, cash: 0, ap: 0, tax: 0, booked: 0, stock: [], related: [], ...e});
+  // 1) Register sales, picked-up orders, returns, exchanges
+  Object.entries(S.sales).forEach(([id, s]) => { if (!inR(s.at)) return;
+    const net = U.r2((s.subtotal || 0) - (s.discount || 0)), wo = U.r2(U.sum(s.lines || [], l => l.writeoff || 0)), stock = stockOf(id, m => Math.abs(m.delta) > 1e-9);
+    (s.lines || []).filter(l => l.qty < 0 && l.disposition === 'scrap').forEach(l => stock.push({itemId: l.itemId, locId: s.locId, qty: 0, scrap: -l.qty, cost: 0}));
+    const inv = stock.length ? U.r2(U.sum(stock, x => x.cost)) : -(s.cogs || 0);
+    const kind = s.type === 'sale' ? (s.refOrder ? 'pickup' : 'sale') : s.type === 'exchange' || (s.lines || []).some(l => l.qty > 0) && (s.lines || []).some(l => l.qty < 0) ? 'exchange' : 'return';
+    const so = s.refOrder ? S.salesOrders[s.refOrder] : null;
+    const label = {sale: 'Register sale', pickup: `Order ${so ? 'SO-' + so.number : ''} picked up`, return: s.channel === 'Online return' ? 'Online return processed' : 'Return', exchange: 'Exchange'}[kind];
+    push({id, at: s.at, kind, group: 'sales', label, ref: id, who: s.staff, party: cust(s.customerId), rev: net, cogs: s.cogs || 0, wo, inv, cash: s.total || 0, tax: s.tax || 0,
+      stock, related: [s.refOrder, s.origId, ...(s.returned || []), s.rmaId].filter(Boolean),
+      note: kind === 'pickup' ? 'Revenue is recognized now — the customer has the candles.' : kind === 'return' ? (wo ? 'Scrapped items: cost moves from COGS to write-offs.' : 'Restocked items go back into inventory at their cost.') : ''});
+  });
+  // 1b) Historical days (seeded sales history is kept as one summary per day, not individual receipts)
+  const rate = +SY.settings().taxRate || 0;
+  Object.values(S.history).forEach(m => Object.entries(m.days || {}).forEach(([d, items]) => { if (d < from || d > to) return;
+    const rows = Object.entries(items), rev = U.r2(U.sum(rows, ([, v]) => v[1])), cogs = U.r2(U.sum(rows, ([, v]) => v[2])), units = U.sum(rows, ([, v]) => v[0]);
+    if (!units) return;
+    push({id: 'H:' + d, at: d + 'T20:00:00', kind: 'daysum', group: 'sales', label: `Store sales for the day · ${units} items (daily summary)`, ref: 'Daily summary', who: 'Register', party: '', rev, cogs, inv: -cogs, cash: U.r2(rev * (1 + rate)), tax: U.r2(rev * rate),
+      stock: rows.sort((x, y) => y[1][0] - x[1][0]).map(([id, v]) => ({itemId: id, locId: 'STR', qty: -v[0], cost: -U.r2(v[2])})),
+      note: 'Older sales history is stored as one total per day. Each item’s units sold, revenue and cost are listed below.'});
+  }));
+  // 2) Orders placed / cancelled (no revenue yet)
+  Object.entries(S.salesOrders).forEach(([id, o]) => {
+    const net = U.r2(U.sum(o.lines || [], l => l.qty * l.price) * (1 - (o.promoPct || 0) / 100) - (o.rewardOff || 0));
+    if (inR(o.createdAt)) push({id: id + ':placed', at: o.createdAt, kind: 'order', group: 'orders', label: `${o.channel?.startsWith('Online') ? 'Online order' : 'Sales order'} SO-${o.number} placed`, ref: id, who: o.createdBy || cust(o.customerId), party: cust(o.customerId), booked: net,
+      related: [...(o.saleIds || [])], note: 'Booked, not revenue yet. Shows under Open orders until it is picked up.',
+      stock: (o.lines || []).map(l => ({itemId: l.itemId, locId: o.locId, qty: 0, reserve: l.qty}))});
+    const cx = (o.history || []).find(h => h.status === 'Cancelled');
+    if (cx && inR(cx.at)) push({id: id + ':cx', at: cx.at, kind: 'cancel', group: 'orders', label: `SO-${o.number} cancelled`, ref: id, who: cx.by, party: cust(o.customerId), booked: -net, note: 'Never became revenue, so nothing to reverse. Reserved stock is released.'});
+  });
+  // 3) Purchasing: received (inventory up, owed to supplier up) and paid (cash out, owed down)
+  Object.entries(S.purchaseOrders).forEach(([id, po]) => { const sup = S.suppliers[po.supplierId]?.name || '';
+    (po.receipts || []).forEach((r, k) => { const mv = (movesBy[id] || []).filter(m => m.type === 'receipt' && (m.at || '').slice(0, 10) === r.date);
+      const at = mv[0]?.at || r.date + 'T12:00:00'; if (!inR(at)) return;
+      const stock = r.lines.map(l => { const pl = po.lines.find(x => x.itemId === l.itemId); return {itemId: l.itemId, locId: r.locId, qty: l.qty, cost: U.r2(l.qty * (pl?.unitCost || 0))}; });
+      const v = U.r2(U.sum(stock, x => x.cost));
+      push({id: id + ':rcv' + k, at, kind: 'receive', group: 'purchasing', label: `${id} received from ${sup}`, ref: id, who: r.by, party: sup, inv: v, ap: v, stock, note: `Materials added to inventory at what we paid. We owe ${sup} until the bill is paid.`}); });
+    if (po.paid && po.paidDate && inR(po.paidDate + 'T17:00:00')) { const v = U.r2(U.sum(po.lines, l => (l.received || 0) * l.unitCost));
+      push({id: id + ':paid', at: po.paidDate + 'T17:00:00', kind: 'pay', group: 'purchasing', label: `Paid ${sup} for ${id}`, ref: id, who: '', party: sup, cash: -v, ap: -v, note: 'Cash goes out, and what we owe the supplier goes down by the same amount. Profit does not change.'}); }
+  });
+  // 4) Production: materials issued → work in process → finished candles
+  Object.entries(S.productionOrders).forEach(([id, w]) => { const it = SY.item(w.itemId);
+    if (w.startedAt && inR(w.startedAt)) { const stock = (w.consumed || []).map(c => ({itemId: c.itemId, locId: w.locId, qty: -c.qty, cost: -U.r2(c.qty * c.unitCost)}));
+      push({id: id + ':start', at: w.startedAt, kind: 'issue', group: 'production', label: `${id} started · pouring ${w.qtyStarted} ${it?.name}`, ref: id, who: w.createdBy, party: SY.loc(w.locId)?.name, stock, inv: -U.r2(w.materialCost || 0), wip: U.r2(w.materialCost || 0),
+        note: `Materials leave the shelf ($${U.r2(w.materialCost || 0).toFixed(2)}) and become work in process on the pouring table. No profit or cash changes — the value just changes form.`}); }
+    if (w.finishedAt && inR(w.finishedAt)) { const v = U.r2((w.qtyGood || 0) * (w.unitCost || 0));
+      push({id: id + ':done', at: w.finishedAt, kind: 'produce', group: 'production', label: `${id} finished · ${w.qtyGood} ${it?.name} into stock${w.qtyScrap ? `, ${w.qtyScrap} scrapped` : ''}`, ref: id, who: w.createdBy, party: SY.loc(w.locId)?.name,
+        stock: [{itemId: w.itemId, locId: w.locId, qty: w.qtyGood || 0, cost: v}], inv: v, wip: -v,
+        note: `Work in process comes back onto the shelf as ${w.qtyGood} finished candles at $${(w.unitCost || 0).toFixed(2)} each (material cost ÷ good units${w.qtyScrap ? '; scrap cost is spread over the good candles' : ''}).`}); }
+  });
+  // 5) Transfers, adjustments, cycle counts (from the stock ledger)
+  const seen = new Set(Object.keys(S.sales).concat(Object.keys(S.purchaseOrders), Object.keys(S.productionOrders)));
+  Object.entries(movesBy).forEach(([ref, ms]) => { if (seen.has(ref)) return; const at = ms[0].at; if (!inR(at)) return;
+    const type = ms[0].type, stock = ms.map(m => ({itemId: m.itemId, locId: m.locId, qty: m.delta, cost: U.r2(m.delta * (m.unitCost || 0))})), inv = U.r2(U.sum(stock, x => x.cost));
+    if (type === 'transfer') push({id: ref, at, kind: 'transfer', group: 'inventory', label: `Transfer ${ref.startsWith('TR-') ? ref : ''}`.trim() + ` · ${ms.filter(m => m.delta > 0).map(m => `${m.delta} ${nm(m.itemId)}`).slice(0, 3).join(', ')}`, ref, who: ms[0].by, party: '', stock, note: 'Stock moves between buildings. No money changes hands.'});
+    else if (type === 'adjust') push({id: ref, at, kind: ref.startsWith('CC-') ? 'count' : 'adjust', group: 'inventory', label: ref.startsWith('CC-') ? `Cycle count ${ref}` : `Inventory adjustment · ${ms[0].reason || ''}`, ref, who: ms[0].by, party: '', stock, inv, wo: -inv,
+      note: inv < 0 ? 'Lost or damaged stock: inventory goes down and the cost becomes a write-off expense.' : 'Found stock: inventory goes up and reduces write-off expense.'});
+  });
+  ev.forEach(e => { e.gp = U.r2(e.rev - e.cogs); e.wip ||= 0; });
+  const RANK = {order: 1, sale: 2, pickup: 3, return: 4, exchange: 4, cancel: 5, receive: 1, pay: 2, issue: 1, produce: 2, transfer: 3, adjust: 3, count: 3, daysum: 0};
+  return ev.sort((a, b) => a.at === b.at ? (RANK[b.kind] || 0) - (RANK[a.kind] || 0) : a.at < b.at ? 1 : -1);
+});
+
 C.valuation = () => cached('val', () => {
   const rows = SY.itemsList().map(it => {
     const byLoc = {}; SY.locList().forEach(l => byLoc[l.id] = SY.qty(it.id, l.id));
